@@ -73,10 +73,11 @@ fn number(v: &str) -> Result<[u32; 3]> {
 #[test]
 fn beta_ditawari_versi_resmi() {
     assert!(newer("0.5.4", VERSION).unwrap() && newer("0.5.5", VERSION).unwrap() && !newer("0.5.3", VERSION).unwrap());
+    assert!(newer("0.5.4", "0.5.4-beta").unwrap() && newer("0.5.4", "0.5.4-beta2").unwrap() && !newer("0.5.3", "0.5.4-beta2").unwrap());
     assert!(newer("0.5.4", "0.5.3").unwrap() && !newer("0.5.4", "0.5.4").unwrap());
 }
 pub fn newer(a: &str, than: &str) -> Result<bool> {
-    let resmi = than.trim_end_matches("-beta");
+    let resmi = than.split("-beta").next().unwrap_or(than);
     Ok(number(a)? > number(resmi)? || (resmi != than && number(a)? == number(resmi)?))
 }
 

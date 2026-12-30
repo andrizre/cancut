@@ -6,6 +6,9 @@ Unicode true
 !ifndef VERSI
   !define VERSI "0.5.0"
 !endif
+!ifndef VERSIANGKA
+  !define VERSIANGKA "0.5.0"
+!endif
 !define KUNCI "Software\Microsoft\Windows\CurrentVersion\Uninstall\CanCut"
 
 Name "CanCut"
@@ -16,7 +19,8 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetCompressorDictSize 64
 ManifestDPIAware true
-VIProductVersion "${VERSI}.0"
+; Windows hanya menerima angka di sini, jadi akhiran beta dibuang.
+VIProductVersion "${VERSIANGKA}.0"
 VIAddVersionKey "ProductName" "CanCut"
 VIAddVersionKey "FileDescription" "Installer CanCut"
 VIAddVersionKey "FileVersion" "${VERSI}"

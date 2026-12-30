@@ -11,7 +11,7 @@ abi = "x86_64" if uji else "arm64-v8a"
 versi = re.search(r'^version = "(.+?)"', (ROOT / "Cargo.toml").read_text(encoding="utf8"), re.M)[1]
 if "--versi" in sys.argv:
     versi = sys.argv[sys.argv.index("--versi") + 1]
-a, b, c = map(int, versi.removesuffix("-beta").split("."))
+a, b, c = map(int, versi.split("-")[0].split("."))
 # Android hanya menerima nomor yang naik; ruangnya lega untuk nomor rilis dari GitHub.
 kode = a * 1_000_000 + b * 10_000 + c
 kerja = ROOT / "target/hp" / ("uji" if uji else "rilis")

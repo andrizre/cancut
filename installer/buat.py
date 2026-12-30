@@ -38,7 +38,7 @@ daftar = root / "target/hapus.nsh"
 daftar.write_text("\n".join(baris) + "\n", encoding="utf8")
 out = root / "dist" / f"CanCut-Setup-{versi}.exe"
 out.parent.mkdir(exist_ok=True)
-r = subprocess.run([nsis, "/V2", "/INPUTCHARSET", "UTF8", f"/DVERSI={versi}", f"/DAKAR={root}", f"/DEXE={exe}", f"/DCRT={pustaka}", f"/DDAFTAR={daftar}", f"/DHASIL={out}", root / "installer/cancut.nsi"])
+r = subprocess.run([nsis, "/V2", "/INPUTCHARSET", "UTF8", f"/DVERSI={versi}", f"/DVERSIANGKA={versi.split('-')[0]}", f"/DAKAR={root}", f"/DEXE={exe}", f"/DCRT={pustaka}", f"/DDAFTAR={daftar}", f"/DHASIL={out}", root / "installer/cancut.nsi"])
 if r.returncode:
     sys.exit(r.returncode)
 if "--tanpa-daftar" in sys.argv:
