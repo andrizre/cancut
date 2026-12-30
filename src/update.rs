@@ -70,8 +70,14 @@ fn number(v: &str) -> Result<[u32; 3]> {
     let p: Vec<u32> = v.split('.').map(str::parse).collect::<Result<_, _>>().context("Nomor versi tidak valid")?;
     p.try_into().map_err(|_| anyhow::anyhow!("Nomor versi tidak valid: {v}"))
 }
+#[test]
+fn beta_ditawari_versi_resmi() {
+    assert!(newer("0.5.4", VERSION).unwrap() && newer("0.5.5", VERSION).unwrap() && !newer("0.5.3", VERSION).unwrap());
+    assert!(newer("0.5.4", "0.5.3").unwrap() && !newer("0.5.4", "0.5.4").unwrap());
+}
 pub fn newer(a: &str, than: &str) -> Result<bool> {
-    Ok(number(a)? > number(than)?)
+    let resmi = than.trim_end_matches("-beta");
+    Ok(number(a)? > number(resmi)? || (resmi != than && number(a)? == number(resmi)?))
 }
 
 /// Tandatangani satu rilis dengan kunci rahasia (PKCS#8). Dipakai saat membuat installer.

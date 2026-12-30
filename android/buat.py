@@ -11,12 +11,12 @@ abi = "x86_64" if uji else "arm64-v8a"
 versi = re.search(r'^version = "(.+?)"', (ROOT / "Cargo.toml").read_text(encoding="utf8"), re.M)[1]
 if "--versi" in sys.argv:
     versi = sys.argv[sys.argv.index("--versi") + 1]
-a, b, c = map(int, versi.split("."))
+a, b, c = map(int, versi.removesuffix("-beta").split("."))
 # Android hanya menerima nomor yang naik; ruangnya lega untuk nomor rilis dari GitHub.
 kode = a * 1_000_000 + b * 10_000 + c
 kerja = ROOT / "target/hp" / ("uji" if uji else "rilis")
 kerja.mkdir(parents=True, exist_ok=True)
-rahasia = ROOT / "rahasia"
+rahasia = Path(os.environ["CANCUT_RAHASIA"])
 
 
 def jalan(*cmd, **k):
@@ -76,6 +76,7 @@ jalan(BANGUN / "zipalign.exe", "-f", "-P", "16", "4", dasar, rata)
 # ---------- Tanda tangan APK: harus selalu sama, kalau tidak HP menolak pembaruan ----------
 toko, sandi = rahasia / "android.p12", rahasia / "android-sandi.txt"
 if not toko.exists():
+    sys.exit("Kunci APK tidak ada")
     if os.environ.get("CI"):
         sys.exit("Kunci APK tidak ada. Kunci baru tidak dibuat di sini: HP akan menolak pembaruannya.")
     sandi.write_text(secrets.token_urlsafe(32), encoding="ascii")
