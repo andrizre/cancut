@@ -42,6 +42,7 @@ fn shard(p: vec2f) -> vec3f {
   }
   return vec3f(id, d2 - d1);
 }
+//#bila EFEK
 fn mt(q: vec2f) -> f32 { return smoothstep(0.15, 0.85, textureSampleLevel(matte, samp, place(q), 0.0).r); }
 /// Bagian siluet terbesar dalam jarak r.
 fn halo(q: vec2f, r: f32) -> f32 {
@@ -111,6 +112,7 @@ fn distort2(k: i32, a: f32, t: f32, q0: vec2f) -> vec2f {
   let g = q * sz;
   let v = (q - 0.5) * sz;
   let l = length(v);
+//#jenis
   switch (k) {
     case 36: { q += (vec2f(hash(vec2f(floor(t * 14.0), 1.0)), hash(vec2f(floor(t * 14.0), 2.0))) - 0.5) * 0.012 * a; }
     case 39: { let c = q - 0.5; q = 0.5 + c * (1.0 + dot(c, c) * a * 0.55); }
@@ -195,6 +197,7 @@ fn flying(k: i32, g: vec2f, t: f32, a: f32) -> vec4f {
     let r = rot(p, sway);
     let aa = 0.025;
     var c = vec4f(0.0);
+//#jenis
     switch (k) {
       case 78: { c = vec4f(mix(vec3f(1.0, 0.3, 0.05), vec3f(1.0, 0.8, 0.35), b.id), clamp(0.0016 / dot(p, p), 0.0, 1.0) * (0.55 + 0.45 * sin(sway * 3.0)) * smoothstep(0.24, 0.08, length(p))); }
       case 79: { c = vec4f(mix(vec3f(1.0, 0.62, 0.75), vec3f(1.0, 0.86, 0.91), b.id), smoothstep(aa, -aa, length(r * vec2f(1.0, 1.9 + sin(sway * 0.7))) - 0.13)); }
@@ -238,6 +241,7 @@ fn stylize2(k: i32, a: f32, t: f32, c0: vec3f, al0: f32, q: vec2f, foot: vec2f) 
   let px = max(foot.y * sz.y, 0.0008);
   // Lebar garis tepi untuk gaya yang memakainya.
   var ew = 0.0;
+//#jenis
   switch (k) {
     case 90: { ew = 0.0026; }
     case 93: { ew = 0.003; }
@@ -249,6 +253,7 @@ fn stylize2(k: i32, a: f32, t: f32, c0: vec3f, al0: f32, q: vec2f, foot: vec2f) 
   }
   var ed = 0.0;
   if (ew > 0.0) { ed = edges(dq, ew); }
+//#jenis
   switch (k) {
     case 29: { c = mix(vec3f(l), c, 1.0 + 0.35 * a); }
     case 32: {
@@ -574,6 +579,7 @@ fn stylize2(k: i32, a: f32, t: f32, c0: vec3f, al0: f32, q: vec2f, foot: vec2f) 
   if (k >= 111 && u.info.y > 0.5) {
     let m = mt(dq);
     let far = 1.0 - m;
+//#jenis
     switch (k) {
       case 111: {
         let line = max(halo(dq, 0.011) - m, 0.0);
@@ -634,7 +640,9 @@ fn stylize2(k: i32, a: f32, t: f32, c0: vec3f, al0: f32, q: vec2f, foot: vec2f) 
   }
   return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), al);
 }
+//#akhir
 
+//#bila USAP
 /// Bentuk usapan nomor 11 ke atas. Positif = klip baru terlihat.
 fn wipe2(n: i32, w: vec2f, asp: vec2f, k: f32) -> f32 {
   let v = (w - 0.5) * asp;
@@ -702,3 +710,4 @@ fn wipe2(n: i32, w: vec2f, asp: vec2f, k: f32) -> f32 {
     }
   }
 }
+//#akhir

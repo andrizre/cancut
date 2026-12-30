@@ -58,13 +58,13 @@ Ganti filter sambil videonya jalan. Pratinjau dan hasil ekspor digambar oleh mes
 | Perangkat | File | Kebutuhan |
 |---|---|---|
 | 🪟 Windows | [Installer `.exe`](https://github.com/thumanggors/cancut/releases/latest) | Windows 64-bit |
-| 🤖 Android | [`.apk`](https://github.com/thumanggors/cancut/releases/latest) | Android 10 ke atas, arm64 |
+| 🤖 Android | [`.apk`](https://github.com/thumanggors/cancut/releases/latest) | Android 10 ke atas, 64-bit (arm64). HP 32-bit belum didukung |
 
 1. Pasang, lalu buka CanCut.
 2. Tekan **Buat proyek** (di HP: **Video baru**), lalu masukkan video.
 3. Potong di timeline, lalu tekan **Ekspor**.
 
-**Tidak bisa dibuka?** [Buat laporan](https://github.com/thumanggors/cancut/issues) dengan tipe perangkat dan versi Windows atau Android Anda, atau tanya di [Discord](https://discord.gg/YfVKhVfu3c).
+**Tidak bisa dibuka?** Buka sekali lagi: CanCut akan mencoba jalur grafis lain. Kalau masih tertutup, [buat laporan](https://github.com/thumanggors/cancut/issues) dengan tipe perangkat dan versi Windows atau Android Anda, atau tanya di [Discord](https://discord.gg/YfVKhVfu3c).
 
 ## 📋 Fitur
 
@@ -74,8 +74,8 @@ Ganti filter sambil videonya jalan. Pratinjau dan hasil ekspor digambar oleh mes
 | 🎨 **Tampilan** | 120 efek, 118 filter, 106 transisi, roda warna, HSL, kurva, LUT `.cube` |
 | 💬 **Subtitle** | Ucapan jadi teks di perangkat Anda, 52 gaya, impor dan simpan SRT |
 | 🧍 **Orang** | Hapus latar tanpa layar hijau, retouch wajah, bingkai otomatis |
-| 🎵 **Suara** | 72 musik, 71 efek suara, rekam suara, teks jadi suara |
-| 🤖 **Agent AI** | Tulis ide videonya, lalu AI pilihan Anda menyusun potongan awal |
+| 🎵 **Suara** | 72 musik, 71 efek suara, rekam suara, teks jadi suara dengan suara perangkat atau Gemini (API key Anda sendiri) |
+| 🤖 **Agent AI** | Tulis ide videonya, lalu AI pilihan Anda menyusun potongan awal, atau beri perintah langsung dan lihat agent mengerjakannya di timeline |
 | 📤 **Ekspor** | 480p sampai 8K, MP4 atau MOV, H.264 atau HEVC |
 
 **Yang belum ada:** versi resmi macOS, Linux, dan iOS (usulan untuk [macOS](https://github.com/thumanggors/cancut/pull/6) dan [Linux](https://github.com/thumanggors/cancut/pull/23) sudah masuk), tampilan dalam bahasa lain, login Google dan sinkronisasi cloud di rilis resmi, kerja tim, serta pembuatan gambar atau video dengan AI.
@@ -100,7 +100,7 @@ Ya. Kodenya open source dengan lisensi GPL-3.0, dan hasil ekspor tidak diberi wa
 
 <br>
 
-Tidak. Edit dan ekspor berjalan di perangkat Anda. Agent AI tidak wajib dipakai, dan hanya mengirim data yang Anda izinkan ke layanan pilihan Anda.
+Tidak. Edit dan ekspor berjalan di perangkat Anda. Agent AI tidak wajib dipakai, dan hanya mengirim data yang Anda izinkan ke layanan pilihan Anda. Bila Anda memilih suara Gemini di Teks jadi suara, teks yang dibacakan dikirim ke Google.
 
 </details>
 

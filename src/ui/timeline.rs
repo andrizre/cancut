@@ -15,8 +15,8 @@ const RULER: f32 = 26.0;
 
 pub struct Timeline {
     /// Piksel per detik.
-    zoom: f32,
-    scroll: f64,
+    pub(super) zoom: f32,
+    pub(super) scroll: f64,
     /// Bilah geser sedang ditarik: letak pegangan di bawah kursor, dan geseran terjauh dalam detik.
     grab: Option<(f32, f64)>,
     drag: Option<Drag>,
@@ -328,6 +328,8 @@ impl App {
         let x_of = move |t: Ticks| lane.left() + ((secs(t) - scroll) * zoom as f64) as f32;
         let t_of = move |x: f32| ticks(scroll + ((x - lane.left()) / zoom) as f64);
 
+        super::kursor::catat(ui.ctx(), "jalur", lane.with_min_y(lane.top() + RULER));
+
         // Penggaris
         let ruler = Rect::from_min_size(lane.min, vec2(lane.width(), RULER));
         let rr = ui.interact(ruler, ui.scope_id().with("penggaris"), Sense::click_and_drag());
@@ -414,6 +416,7 @@ impl App {
                 let (row, bg) = ui.allocate_exact_size(vec2(body.width(), height(t.kind)), Sense::click());
                 let lr = Rect::from_min_max(pos2(lane.left(), row.top()), row.max);
                 lanes.push((t.id, t.kind, lr));
+                super::kursor::letak(ui, &format!("track-{}", t.id), lr);
                 ui.painter().rect_filled(if hp { lr.with_min_x(x_of(0).max(lr.left())) } else { lr }, 0, c.bg);
                 if bg.clicked()
                     && let Some(q) = bg.interact_pointer_pos()
@@ -693,6 +696,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn clip(&mut self, ui: &mut egui::Ui, p: &Project, t: &Track, cl: &Clip, r: Rect, lane: Rect, c: Palette, cmds: &mut Vec<Command>) {
         let vis = r.intersect(lane);
+        super::kursor::letak(ui, &format!("klip-{}", cl.id), vis);
         let paint = ui.painter().with_clip_rect(vis.intersect(ui.clip_rect()));
         let media = cl.media_id().and_then(|m| p.media(m));
         let name = clip_name(p, cl);
@@ -876,12 +880,8 @@ impl App {
             i += 1.0;
             let t = cl.source_time(cl.start + ticks((((x - r.left()) + w * 0.5) / self.tl.zoom) as f64));
             let tex = match (&a.proxy, &*a.image.read().unwrap()) {
-                (Some(reel), _) if !reel.is_empty() => {
-                    // Dibulatkan ke seperempat detik supaya cache tetap kecil.
-                    let q = (reel.fps / 4.0).max(1.0) as usize;
-                    let k = (reel.index(t) / q * q).min(reel.len() - 1);
-                    self.thumb(ui, reel.id, k, || reel.decode(k).ok())
-                }
+                // Bagian yang proxynya belum jadi tetap memakai gambar sampulnya.
+                (Some(reel), _) if let Some(k) = reel.wakil(t) => self.thumb(ui, reel.id, k, || reel.decode(k).ok()),
                 (_, Some(f)) => self.thumb(ui, f.id, 0, || Some(crate::media::Frame::new(f.w, f.h, f.data.clone()))),
                 _ => None,
             };

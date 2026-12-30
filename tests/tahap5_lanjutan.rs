@@ -442,8 +442,8 @@ fn teks_menjadi_suara_dan_terbaca_lagi() {
     println!("  suara: {:?}", v.iter().map(|v| format!("{} {}", v.language, v.name)).collect::<Vec<_>>());
     assert!(!v.is_empty());
     let d = dir("lanjut-tts");
-    let m = cancut::tts::speak(&d, "Hello world. This is a test.", &v[0].id, 1.0).unwrap();
-    let f = cancut::tts::speak(&d, "Hello world. This is a test.", &v[0].id, 2.0).unwrap();
+    let m = cancut::tts::speak(&d, "Hello world. This is a test.", &cancut::tts::Sumber::Perangkat(v[0].id.clone()), 1.0, &Default::default()).unwrap();
+    let f = cancut::tts::speak(&d, "Hello world. This is a test.", &cancut::tts::Sumber::Perangkat(v[0].id.clone()), 2.0, &Default::default()).unwrap();
     assert!(m.kind == MediaKind::Audio && secs(m.duration) > 1.0, "{m:?}");
     assert!(f.duration < m.duration * 8 / 10);
     let l = lib("lanjut-tts");

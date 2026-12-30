@@ -127,11 +127,10 @@ fn gambar_dan_efek_sama_di_gpu_lama() {
     assert_eq!(d.limits().max_texture_dimension_2d, 4096);
     let (mut lama, mut biasa) = (Compositor::new(d, q), Compositor::headless().unwrap());
     // Efek berat baru disiapkan saat dipakai, jadi tidak ada yang sedang ditunggu.
-    lama.preload();
     assert!(lama.ready(), "panel efek akan terus bertuliskan sedang menyiapkan");
     for fx in [None, Some(FxKind::Blur), Some(FxKind::Mirror)] {
         p.clip_mut(c).unwrap().fx = fx.map(|kind| Fx { kind, amount: 0.7, speed: 1.0 }).into_iter().collect();
-        lama.warm().wait();
+        lama.warm(cancut::susun::Perlu::LENGKAP).wait();
         let gambar = |comp| {
             let mut r = Renderer::with(&p, &l, 640, 360, comp);
             (r.still(ticks(1.0)).unwrap(), r.comp)

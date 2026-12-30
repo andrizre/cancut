@@ -19,7 +19,7 @@ pub(crate) struct Sounds {
     player: Option<Player>,
     mixer: Arc<Mixer>,
     /// Contoh yang sedang disiapkan atau berbunyi, dan panjangnya bila sudah berbunyi.
-    now: Option<(String, Option<Ticks>)>,
+    pub now: Option<(String, Option<Ticks>)>,
     mood: usize,
     group: usize,
     query: String,
@@ -68,7 +68,7 @@ impl App {
             p.pause();
         }
     }
-    fn sample(&mut self, key: &str, make: Make) {
+    pub(super) fn sample(&mut self, key: &str, make: Make) {
         let same = self.sounds.now.as_ref().is_some_and(|n| n.0 == key);
         self.hush();
         if same {

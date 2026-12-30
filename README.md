@@ -61,13 +61,13 @@ Swap filters while the video plays. The preview and the export are drawn by the 
 | Platform | File | Needs |
 |---|---|---|
 | 🪟 Windows | [`.exe` installer](https://github.com/thumanggors/cancut/releases/latest) | 64-bit Windows |
-| 🤖 Android | [`.apk`](https://github.com/thumanggors/cancut/releases/latest) | Android 10 or newer, arm64 |
+| 🤖 Android | [`.apk`](https://github.com/thumanggors/cancut/releases/latest) | Android 10 or newer, 64-bit (arm64). 32-bit phones aren't supported yet |
 
 1. Install it and open CanCut.
 2. Press **Buat proyek** (on phones: **Video baru**) and add a video.
 3. Cut it on the timeline, then press **Ekspor**.
 
-**Won't open?** [File a report](https://github.com/thumanggors/cancut/issues) with your device model and Windows or Android version, or ask on [Discord](https://discord.gg/YfVKhVfu3c).
+**Won't open?** Open it once more: CanCut then tries another graphics mode. If it still closes, [file a report](https://github.com/thumanggors/cancut/issues) with your device model and Windows or Android version, or ask on [Discord](https://discord.gg/YfVKhVfu3c).
 
 ## 📋 Features
 
@@ -77,8 +77,8 @@ Swap filters while the video plays. The preview and the export are drawn by the 
 | 🎨 **Look** | 120 effects, 118 filters, 106 transitions, color wheels, HSL, curves, `.cube` LUTs |
 | 💬 **Subtitles** | Speech to text on your device, 52 styles, SRT import and export |
 | 🧍 **People** | Background removal without a green screen, face retouching, auto-reframing |
-| 🎵 **Sound** | 72 tracks, 71 sound effects, voice recording, text to speech |
-| 🤖 **AI agent** | Describe the video and let the AI you chose assemble a first cut |
+| 🎵 **Sound** | 72 tracks, 71 sound effects, voice recording, text to speech with your device's voices or Gemini (your own API key) |
+| 🤖 **AI agent** | Describe the video and let the AI you chose assemble a first cut, or give it direct edits and watch it work on the timeline |
 | 📤 **Export** | 480p to 8K, MP4 or MOV, H.264 or HEVC |
 
 **Not there yet:** official macOS, Linux and iOS builds (proposals for [macOS](https://github.com/thumanggors/cancut/pull/6) and [Linux](https://github.com/thumanggors/cancut/pull/23) are open), other interface languages, Google sign-in and cloud sync in the official release, team editing, and AI image or video generation.
@@ -103,7 +103,7 @@ Yes. The code is open source under GPL-3.0, and exports have no watermark.
 
 <br>
 
-No. Editing and export run on your device. The AI agent is optional and only sends what you allow, to the service you chose.
+No. Editing and export run on your device. The AI agent is optional and only sends what you allow, to the service you chose. If you pick a Gemini voice for text to speech, the text to be read is sent to Google.
 
 </details>
 

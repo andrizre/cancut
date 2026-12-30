@@ -3,6 +3,10 @@
 mod common;
 #[path = "common/google.rs"]
 mod google;
+#[path = "common/ai.rs"]
+mod ai;
+#[path = "common/gemini.rs"]
+mod gemini;
 use cancut::akun::{Account, Client, Server};
 use cancut::commands::Command;
 use cancut::model::*;
@@ -113,6 +117,24 @@ fn starts(h: &H) -> Vec<(f64, f64)> {
     v
 }
 
+/// Media masuk menurut urutan pilihan pengguna, bukan menurut file yang lebih dulu selesai dibaca.
+#[test]
+fn impor_mempertahankan_urutan_pilihan() {
+    let mut h = start(&fresh("urutan-impor"));
+    let foto = |n: &str| {
+        let f = dir("urutan").join(n);
+        image::RgbImage::from_pixel(32, 32, image::Rgb([200, 30, 30])).save(&f).unwrap();
+        f
+    };
+    let v = vec![sync_clip(640, 360, 30, 6), foto("b.png"), sync_clip(320, 180, 30, 4), foto("a.png")];
+    for _ in 0..3 {
+        h.state_mut().new_project();
+        h.state_mut().import(v.clone());
+        until(&mut h, "semua media masuk", |h| h.state().p.media.len() == 4);
+        let dapat: Vec<_> = h.state().p.media.iter().map(|m| PathBuf::from(&m.path)).collect();
+        assert_eq!(dapat, v);
+    }
+}
 #[test]
 fn klik_impor_susun_potong_undo_tema() {
     let d = fresh("alur");
@@ -1240,6 +1262,113 @@ fn teks_panjang_tidak_menutup_buat_suara_di_hp() {
     until(&mut h, "suara masuk timeline", |h| h.state().p.clips().count() == 1);
 }
 
+/// Enam langkah suara Gemini di layar HP: buka halaman kunci, Tempel, pilih suara, pilih gaya, tulis, Buat suara.
+#[test]
+fn suara_gemini_dari_kunci_sampai_timeline() {
+    use gemini::{Balas, KUNCI, Tiruan};
+    let t = Tiruan::baru(vec![]);
+    let nama = format!("uji-suara-{}", std::process::id());
+    // Alamat tiruan dan nama kunci tersendiri: kunci pengguna di komputer ini tidak disentuh.
+    unsafe {
+        std::env::set_var("CANCUT_SUARA_GEMINI_URL", &t.url);
+        std::env::set_var("CANCUT_SUARA_GEMINI_KUNCI", &nama);
+    }
+    struct Hapus(String);
+    impl Drop for Hapus {
+        fn drop(&mut self) {
+            let _ = cancut::secrets::delete(&self.0);
+        }
+    }
+    let _hapus = Hapus(nama.clone());
+    let d = fresh("suara-gemini");
+    let mut h = start_sized(&d, vec2(412.0, 892.0), Account::with(Server::at("http://127.0.0.1:9"), "", |_| Ok(())));
+    click(&mut h, "Video baru");
+    if h.state().sheet.is_some() {
+        click(&mut h, "Kembali ke timeline");
+    }
+    click(&mut h, "Tambahkan audio");
+    h.get_by_label("Bagian Teks jadi suara").scroll_to_me();
+    h.run_steps(8);
+    click(&mut h, "Bagian Teks jadi suara");
+    // Bawaannya tetap suara perangkat.
+    assert!(h.query_by_label_contains("Dibacakan oleh").is_some());
+    click(&mut h, "Gemini");
+    shot(&mut h, "hp-60-gemini-kunci");
+    assert!(h.query_by_label_contains("Ambil API key gratis").is_some() && h.query_by_label("Buat suara").is_none());
+    // Tempelan yang datang tanpa menekan Tempel diabaikan.
+    h.event(Event::Paste(KUNCI.into()));
+    h.run_steps(5);
+    assert!(t.lihat.lock().unwrap().is_empty() && cancut::secrets::load(&nama).is_none());
+    // Salah salin: tidak dikirim ke mana pun.
+    click(&mut h, "Tempel");
+    h.event(Event::Paste("halo ini bukan kunci".into()));
+    until(&mut h, "pesan salah salin", |h| h.query_by_label_contains("bukan API key").is_some());
+    assert!(t.lihat.lock().unwrap().is_empty());
+    // Kunci ditolak: pesannya jelas dan kuncinya tidak disimpan.
+    click(&mut h, "Tempel");
+    h.event(Event::Paste("AQ.kunci-salah_0123456789".into()));
+    until(&mut h, "kunci ditolak", |h| h.query_by_label_contains("API key ditolak").is_some());
+    assert_eq!(cancut::secrets::load(&nama), None);
+    click(&mut h, "Tempel");
+    h.event(Event::Paste(format!("{KUNCI}\n")));
+    until(&mut h, "kunci tersimpan", |h| h.query_by_label_contains("API key Gemini tersimpan").is_some());
+    assert_eq!(cancut::secrets::load(&nama).as_deref(), Some(KUNCI));
+    assert!(t.teks().is_empty(), "memeriksa kunci tidak memakai jatah suara");
+    // Pilih suara dan gaya.
+    h.get_by_label("Pilihan suara").click();
+    h.run_steps(4);
+    shot(&mut h, "hp-61-gemini-suara");
+    click(&mut h, "Puck (riang)");
+    h.get_by_label("Gaya bicara").click();
+    h.run_steps(4);
+    click(&mut h, "Ceria");
+    // Contoh: syaratnya ditampilkan dulu, dan belum ada teks yang terkirim.
+    click(&mut h, "Dengar contoh");
+    shot(&mut h, "hp-62-gemini-syarat");
+    assert!(h.query_by_label_contains("18 tahun").is_some() && t.teks().is_empty());
+    click(&mut h, "Setuju dan lanjutkan");
+    until(&mut h, "contoh diminta", |_| t.teks().len() == 1);
+    h.get_by_role_and_label(Role::TextInput, "Kalimat yang dibacakan").click();
+    h.run_steps(4);
+    h.event(Event::Paste("Selamat datang di dapur kami.".into()));
+    h.run_steps(8);
+    h.get_by_label("Buat suara").scroll_to_me();
+    h.run_steps(20);
+    shot(&mut h, "hp-63-gemini-siap");
+    let b = h.get_by_label("Buat suara").rect();
+    assert!(b.top() > 90.0 && b.bottom() < 892.0, "{b:?}");
+    click(&mut h, "Buat suara");
+    until(&mut h, "suara masuk timeline", |h| h.state().p.clips().count() == 1);
+    {
+        let v = t.lihat.lock().unwrap();
+        let a = &v.last().unwrap().isi;
+        assert_eq!((a["input"][0]["content"][0]["text"].as_str(), a["generation_config"]["speech_config"][0]["voice"].as_str()), (Some("Selamat datang di dapur kami."), Some("Puck")));
+        assert!(!a["input"][0]["content"][0]["annotations"][0]["style"].as_str().unwrap().is_empty());
+    }
+    // Jatah habis: pesannya jelas, dan tidak diam-diam memakai suara perangkat.
+    t.balas.lock().unwrap().push(Balas::Tolak(429, "quota_exceeded", "x"));
+    h.get_by_role_and_label(Role::TextInput, "Kalimat yang dibacakan").click();
+    h.run_steps(4);
+    h.event(Event::Text(" Lagi.".into()));
+    h.run_steps(4);
+    click(&mut h, "Buat suara");
+    until(&mut h, "jatah habis", |h| h.query_by_label_contains("Jatah Gemini").is_some());
+    shot(&mut h, "hp-64-gemini-jatah");
+    assert_eq!(h.state().p.clips().count(), 1);
+    // Kunci tidak ada di file mana pun, termasuk proyek, setelan, dan log.
+    for f in walk(&d) {
+        let b = std::fs::read(&f).unwrap_or_default();
+        assert!(!b.windows(KUNCI.len()).any(|w| w == KUNCI.as_bytes()), "{f:?}");
+    }
+    // Menghapus kunci suara tidak menyentuh kunci lain.
+    let lain = format!("{nama}-lain");
+    cancut::secrets::save(&lain, "tetap").unwrap();
+    let _lain = Hapus(lain.clone());
+    reach(&mut h, "Hapus kunci");
+    until(&mut h, "kunci dihapus", |h| h.query_by_label_contains("Ambil API key gratis").is_some());
+    assert_eq!((cancut::secrets::load(&nama), cancut::secrets::load(&lain).as_deref()), (None, Some("tetap")));
+}
+
 #[test]
 fn hp_menu_bawah_dan_rasio() {
     let d = fresh("hp-menu");
@@ -1431,4 +1560,220 @@ fn panel_baru_dan_ekspor_suara() {
     h.state_mut().convert_files(vec![sync_clip(640, 360, 30, 4)]);
     h.run_steps(3);
     shot(&mut h, "112-perkecil");
+}
+
+/// Proyek 6 detik dengan dua judul, tersambung ke AI tiruan.
+fn siap_agent(h: &mut H, ai: &ai::Ai) -> (u64, [u64; 2]) {
+    project_with(h, &[sync_clip(320, 180, 30, 6)]);
+    let s = h.state_mut();
+    s.settings.provider = "local".into();
+    s.settings.local_url = ai.url.clone();
+    s.settings.models.insert("local".into(), "model-uji".into());
+    s.settings.agent_laju = "pelan".into();
+    let m = s.p.media[0].id;
+    let mut e = s.editor.lock().unwrap();
+    let mut buat = |c: Command| e.apply(&c, &cancut::commands::NoServices).unwrap()["clip"].as_u64().unwrap();
+    let k = buat(Command::AddClip { media: m, track: None, start: Some(0.0), src_in: None, src_out: None });
+    let t = [("Satu", 0.0), ("Dua", 3.0)].map(|(t, a)| buat(Command::AddText { text: t.into(), start: a, duration: 2.0, track: None, style: Default::default(), x: 0.0, y: 0.0 }));
+    drop(e);
+    h.run_steps(4);
+    (k, t)
+}
+fn tulis_perintah(h: &mut H, teks: &str) {
+    h.get_by_role_and_label(Role::TextInput, "Perintah untuk agent").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Perintah untuk agent").type_text(teks);
+    h.run_steps(3);
+    click(h, "Kerjakan");
+}
+fn agent_diam(h: &H) -> bool {
+    !h.state().agent.busy()
+}
+
+#[test]
+fn agent_langsung_dengan_kursor() {
+    use serde_json::json;
+    let d = fresh("agent-langsung");
+    let mut h = start(&d);
+    let ai = ai::Ai::baru(vec![]);
+    let (k, [_, dua]) = siap_agent(&mut h, &ai);
+    ai.tambah(json!({"say": "Teks kedua diperkecil dan suaranya dikecilkan.", "commands": [{"cmd": "set_text", "clip": dua, "set": {"size": 0.04}}, {"cmd": "set_clip", "clip": k, "set": {"volume": 0.3}}, {"cmd": "add_text", "text": "Baru", "start": 5, "duration": 1}], "done": true}));
+    click(&mut h, "Tab Agent AI");
+    // Timeline sudah berisi, jadi yang ditawarkan perintah langsung; alur video utuh tetap ada.
+    assert!(h.query_by_role_and_label(Role::TextInput, "Ide video").is_none());
+    click(&mut h, "Video utuh");
+    assert!(h.query_by_role_and_label(Role::TextInput, "Ide video").is_some());
+    click(&mut h, "Perintah langsung");
+    shot(&mut h, "70-agent-perintah");
+    tulis_perintah(&mut h, "perkecil teks kedua dan suara videonya");
+    // Langkah 1: kursor ke klip di timeline, garis putar ikut, lalu ke slider ukuran.
+    until(&mut h, "kursor di timeline", |h| h.state().agent.langkah().is_some_and(|l| l.nomor == 1 && l.maju > 0.36));
+    let (di, ket) = h.state().kursor_agent().unwrap();
+    let klip = h.get_by_label_contains("Klip Dua").rect();
+    assert!(klip.contains(di), "{di:?} {klip:?}");
+    assert!(ket.contains("1/3") && ket.contains("Ubah teks"), "{ket}");
+    assert_eq!(h.state().selection, [dua]);
+    assert!((ticks(3.0)..ticks(5.0)).contains(&h.state().playhead));
+    until(&mut h, "kursor di slider", |h| h.state().agent.langkah().is_some_and(|l| l.nomor == 1 && l.maju > 0.86));
+    let di = h.state().kursor_agent().unwrap().0;
+    let slider = h.get_by_role_and_label(Role::Slider, "Ukuran").rect();
+    assert!(slider.expand(3.0).contains(di), "{di:?} {slider:?}");
+    // Jeda: kursor diam, perubahan belum terjadi, dan tombolnya berganti.
+    click(&mut h, "Jeda agent");
+    let l = h.state().agent.langkah().unwrap();
+    shot(&mut h, "71-agent-slider");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(h.state().agent.langkah().unwrap().maju, l.maju);
+    assert!(h.state().p.clip(dua).unwrap().text().unwrap().size != 0.04);
+    click(&mut h, "Lanjutkan agent");
+    // Langkah 2 membuka bagian Audio sendiri.
+    until(&mut h, "volume", |h| h.state().agent.langkah().is_some_and(|l| l.nomor == 2 && l.maju > 0.86));
+    assert_eq!(h.state().p.clip(dua).unwrap().text().unwrap().size, 0.04);
+    let di = h.state().kursor_agent().unwrap().0;
+    assert!(h.get_by_role_and_label(Role::Slider, "Volume").rect().expand(3.0).contains(di));
+    shot(&mut h, "72-agent-volume");
+    until(&mut h, "selesai", agent_diam);
+    assert_eq!(h.state().p.clips().count(), 4);
+    assert!(h.query_by_label_contains("Teks kedua diperkecil dan suaranya").is_some());
+    shot(&mut h, "73-agent-jawaban");
+    // Lanjutan, dan urungkan per permintaan.
+    ai.tambah(json!({"say": "Lebih kecil lagi.", "commands": [{"cmd": "set_text", "clip": dua, "set": {"size": 0.02}}], "done": true}));
+    click(&mut h, "Langsung jadi");
+    assert_eq!(h.state().settings.agent_laju, "langsung");
+    tulis_perintah(&mut h, "lebih kecil lagi");
+    until(&mut h, "lanjutan", agent_diam);
+    assert!(ai.pesan(1).contains("perkecil teks kedua dan suara videonya"));
+    click_part(&mut h, "Urungkan permintaan terakhir");
+    assert_eq!(h.state().p.clip(dua).unwrap().text().unwrap().size, 0.04);
+    click_part(&mut h, "Urungkan permintaan terakhir");
+    assert_eq!((h.state().p.clips().count(), h.state().p.clip(k).unwrap().volume), (3, 1.0));
+    // Mengirim teks ucapan tetap harus diizinkan dulu.
+    let n = ai.jumlah();
+    open(&mut h, "Data yang boleh dikirim");
+    reach(&mut h, "Teks ucapan dari video");
+    tulis_perintah(&mut h, "ringkas isinya");
+    assert!(!h.state().agent.busy() && ai.jumlah() == n);
+    click(&mut h, "Izinkan dan lanjut");
+    until(&mut h, "diizinkan", |h| ai.jumlah() == n + 1 && agent_diam(h));
+}
+
+#[test]
+fn agent_langsung_di_hp() {
+    use serde_json::json;
+    let d = fresh("agent-hp");
+    let mut h = start_sized(&d, vec2(412.0, 892.0), Account::with(Server::at("http://127.0.0.1:9"), "", |_| Ok(())));
+    let ai = ai::Ai::baru(vec![]);
+    let (_, [satu, dua]) = siap_agent(&mut h, &ai);
+    ai.tambah(json!({"say": "Kedua teks dikecilkan.", "commands": [{"cmd": "set_text", "clip": satu, "set": {"size": 0.04}}, {"cmd": "set_text", "clip": dua, "set": {"size": 0.04}}], "done": true}));
+    if h.state().sheet.is_some() {
+        click(&mut h, "Kembali ke timeline");
+    }
+    click(&mut h, "Buka Agent AI");
+    shot(&mut h, "hp-70-agent");
+    let layar = eframe::egui::Rect::from_min_size(Default::default(), vec2(412.0, 892.0));
+    for x in ["Kerjakan", "Periksa proyek"] {
+        assert!(layar.contains_rect(h.get_by_label(x).rect()), "{x}");
+    }
+    tulis_perintah(&mut h, "kecilkan semua teks");
+    // Lembar agent menyingkir supaya timeline terlihat; langkah, Jeda, dan Hentikan tetap ada.
+    until(&mut h, "kursor di timeline", |h| h.state().agent.langkah().is_some_and(|l| l.nomor == 1 && (0.3..0.4).contains(&l.maju)));
+    assert!(h.state().sheet.is_none());
+    for x in ["Jeda agent", "Hentikan agent"] {
+        let r = h.get_by_label(x).rect();
+        assert!(layar.contains_rect(r) && r.width() >= 36.0 && r.height() >= 36.0, "{x} {r:?}");
+    }
+    assert!(h.query_by_label_contains("1/2").is_some());
+    click(&mut h, "Jeda agent");
+    shot(&mut h, "hp-71-agent-timeline");
+    click(&mut h, "Lanjutkan agent");
+    until(&mut h, "kursor di slider", |h| h.state().agent.langkah().is_some_and(|l| l.nomor == 1 && l.maju > 0.86));
+    click(&mut h, "Jeda agent");
+    let di = h.state().kursor_agent().unwrap().0;
+    let slider = h.get_by_role_and_label(Role::Slider, "Ukuran").rect();
+    assert!(layar.contains(di) && slider.expand(3.0).contains(di), "{di:?} {slider:?}");
+    shot(&mut h, "hp-72-agent-slider");
+    click(&mut h, "Lanjutkan agent");
+    until(&mut h, "langkah kedua", |h| h.state().agent.langkah().is_some_and(|l| l.nomor == 2 && l.maju > 0.1));
+    click(&mut h, "Hentikan agent");
+    until(&mut h, "berhenti", agent_diam);
+    let p = h.state().p.clone();
+    assert!(p.clip(satu).unwrap().text().unwrap().size == 0.04 && p.clip(dua).unwrap().text().unwrap().size != 0.04);
+    // Setelah selesai, lembar agent terbuka lagi dengan jawabannya.
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Perintah untuk agent").is_some());
+    shot(&mut h, "hp-73-agent-berhenti");
+    click_part(&mut h, "Urungkan permintaan terakhir");
+    assert!(h.state().p.clip(satu).unwrap().text().unwrap().size != 0.04);
+}
+
+#[test]
+fn periksa_proyek_tanpa_ai() {
+    use serde_json::json;
+    let d = fresh("periksa");
+    let mut h = start(&d);
+    let ai = ai::Ai::baru(vec![]);
+    let (k, _) = siap_agent(&mut h, &ai);
+    h.state_mut().editor.lock().unwrap().apply(&Command::SetClip { clip: k, set: cancut::commands::ClipPatch { muted: Some(true), ..Default::default() } }, &cancut::commands::NoServices).unwrap();
+    click(&mut h, "Tab Agent AI");
+    click(&mut h, "Periksa proyek");
+    until(&mut h, "hasil", |h| h.query_by_label_contains("tidak terdengar").is_some());
+    assert_eq!(ai.jumlah(), 0, "pemeriksaannya tidak memakai AI");
+    shot(&mut h, "74-agent-periksa");
+    h.state_mut().selection.clear();
+    click(&mut h, "Lihat masalah 1");
+    assert_eq!(h.state().selection, [k]);
+    ai.tambah(json!({"say": "Suaranya sudah dinyalakan.", "commands": [{"cmd": "set_clip", "clip": k, "set": {"muted": false}}], "done": true}));
+    click_part(&mut h, "Minta agent memperbaiki");
+    until(&mut h, "diperbaiki", |h| agent_diam(h) && !h.state().p.clip(k).unwrap().muted);
+    assert!(ai.pesan(0).contains("suara_mati"));
+    click(&mut h, "Periksa proyek");
+    until(&mut h, "bersih", |h| h.query_by_label_contains("Tidak ada masalah").is_some());
+}
+/// Tombolnya hanya ada bila folder CapCut dipasang (versi beta); di sini folder tiruan di target/.
+#[cfg(windows)]
+#[test]
+fn kirim_ke_capcut_percobaan() {
+    let d = fresh("capcut");
+    let mut h = start(&d);
+    project_with(&mut h, &[sync_clip(640, 360, 30, 6)]);
+    let media = h.state().p.media[0].id;
+    let k = h.state_mut().editor.lock().unwrap().apply(&Command::AddClip { media, track: None, start: Some(0.0), src_in: None, src_out: None }, &cancut::commands::NoServices).unwrap()["clip"].as_u64().unwrap();
+    h.state_mut().editor.lock().unwrap().apply(&Command::SetClip { clip: k, set: serde_json::from_value(serde_json::json!({"fade_in": 0.5, "fx": [{"kind": "blur", "amount": 0.4}]})).unwrap() }, &cancut::commands::NoServices).unwrap();
+    h.run_steps(3);
+    let menu = format!("Menu {}", ic::CARET_DOWN);
+    click(&mut h, &menu);
+    assert!(h.query_by_label_contains("Ekspor video…").is_some() && h.query_by_label_contains("CapCut").is_none(), "versi biasa tidak menampilkannya");
+    click(&mut h, &menu);
+    // Versi yang tidak dikenal: pengiriman mati, paket cadangan tetap bisa.
+    let c = d.join("CapCut");
+    let r = cancut::capcut::folder_draft(&c);
+    std::fs::create_dir_all(&r).unwrap();
+    std::fs::create_dir_all(c.join("Apps/11.0.0.1")).unwrap();
+    std::fs::write(r.join("root_meta_info.json"), "{}").unwrap();
+    h.state_mut().capcut.tempat = Some(c.clone());
+    h.state_mut().settings.export_dir = d.join("hasil").display().to_string();
+    let buka = |h: &mut H| {
+        h.run_steps(3);
+        click(h, &menu);
+        click_part(h, "Kirim ke CapCut (percobaan)");
+    };
+    buka(&mut h);
+    assert!(h.query_by_label_contains("11.0.0").is_some());
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_label("Buat proyek CapCut")).is_disabled());
+    shot(&mut h, "75-capcut-ditolak");
+    click(&mut h, "Simpan paket cadangan");
+    until(&mut h, "paket", |h| h.query_by_label_contains("Paket cadangan siap").is_some());
+    assert!(std::fs::read_dir(d.join("hasil")).unwrap().flatten().next().unwrap().path().join("BACA SAYA.txt").is_file());
+    click(&mut h, "Tutup");
+    // Versi yang dikenal: yang tidak terbawa disebutkan sebelum dikirim.
+    std::fs::rename(c.join("Apps/11.0.0.1"), c.join("Apps/10.1.0.4336")).unwrap();
+    buka(&mut h);
+    assert!(h.query_by_label_contains("Efek (1 klip)").is_some() && h.query_by_label_contains("Fade gambar dan suara (1 klip)").is_some());
+    shot(&mut h, "76-capcut");
+    assert_eq!(std::fs::read_dir(&r).unwrap().count(), 1, "membuka dialog tidak menulis apa pun");
+    click(&mut h, "Buat proyek CapCut");
+    until(&mut h, "terkirim", |h| h.query_by_label_contains("Proyek CapCut dibuat").is_some());
+    shot(&mut h, "77-capcut-jadi");
+    assert_eq!(std::fs::read_dir(&r).unwrap().flatten().filter(|e| e.path().join("draft_content.json").is_file()).count(), 1);
+    assert_eq!(std::fs::read(r.join("root_meta_info.json")).unwrap(), b"{}");
 }

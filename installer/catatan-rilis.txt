@@ -1,8 +1,13 @@
-- Memperbaiki CanCut yang langsung tertutup saat dibuka di sebagian HP dan komputer dengan kartu grafis lama.
-- Video yang baru direkam ditunggu sampai kamera selesai menyimpannya. Bila video tidak bisa dibaca, alasannya kini ditampilkan.
-- Windows: CanCut tidak lagi membutuhkan Visual C++ yang terpasang terpisah.
-- Windows: bila CanCut berhenti mendadak, muncul pesan beserta lokasi log crash. Log hanya ada di komputer Anda.
-- Windows: timeline yang diperbesar bisa digeser dengan menarik bilah di bawahnya.
-- Agent AI: teks subtitle hanya dikirim bila Anda mengizinkan teks ucapan.
-- Server AI lokal: API key perlu diisi ulang sekali. Untuk server di luar komputer ini, alamatnya harus https://.
+- Agent AI bisa diberi perintah langsung, misalnya "perkecil teks kedua". Pengerjaannya terlihat lewat kursor agent, bisa dijeda atau dihentikan, dan bisa diurungkan sekaligus.
+- Periksa proyek: mencari media hilang, suara mati, klip tertutup, celah, dan teks yang keluar layar. Berjalan tanpa AI.
+- Teks jadi suara: pilihan suara Gemini dengan 30 karakter dan 9 gaya, memakai API key Google Anda sendiri. Teksnya dikirim ke Google. Suara perangkat tetap menjadi pilihan standar.
+- Android: impor video dan foto dari galeri, bisa pilih banyak sekaligus. Pilih dari file tetap ada.
+- Pratinjau video lebih lancar: jam pemutar tidak lagi mundur sesaat, dan gambar kecil timeline tidak dibuat ulang terus-menerus.
+- Bila CanCut tertutup saat dibuka, buka sekali lagi: CanCut mencoba jalur grafis lain. Efek yang membuat driver HP crash dimatikan supaya proyek tetap bisa dibuka.
+- Bila tetap gagal dibuka, muncul pesan dan log yang bisa disalin untuk laporan. Log memuat tipe perangkat dan GPU, tanpa isi proyek atau API key, dan tidak pernah dikirim otomatis.
+- Windows: efek lanjutan sekarang tampil di DirectX 12, dan ekspor tidak lagi membuka dan menutup GPU berulang kali, yang bisa membuat CanCut macet.
+- Beberapa file yang diimpor sekaligus masuk sesuai urutan pilihan.
+- Android: tombol Tempel untuk mengisi kolom teks, termasuk API key.
+- Teks jadi suara: teks panjang tidak lagi mendorong tombol "Buat suara" keluar layar.
+- Android: CanCut membutuhkan HP 64-bit. HP 32-bit belum didukung.
 - Kode sumber FFmpeg (GPL) yang dipakai CanCut: https://github.com/thumanggors/cancut/releases/tag/sumber-ffmpeg-n8.1.4-9.1

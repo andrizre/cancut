@@ -4,11 +4,11 @@
 //! benar-benar tampil. Bila tandanya masih ada saat dibuka lagi, pembukaan sebelumnya gagal dan jalur
 //! lain dicoba. Setiap kegagalan menukar jalurnya, dan versi baru selalu mulai lagi dari cara biasa,
 //! jadi tidak ada perangkat yang terkunci di jalur cadangan.
-use crate::catatan;
+use crate::{catatan, susun};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -128,10 +128,12 @@ pub struct Lapor {
     pub saat_dibuka: bool,
     /// Jalur untuk pembukaan kali ini. None = cara biasa.
     pub kini: Option<Jalur>,
+    /// Yang membuatnya tertutup adalah shader fitur ini; fiturnya sekarang dimatikan.
+    pub fitur: Option<String>,
 }
 
 /// Olah keadaan pembukaan sebelumnya. Mengembalikan (keadaan baru, laporan, catatan untuk log).
-fn olah(ada: Option<Keadaan>, versi: &str, henti: Option<Henti>) -> (Keadaan, Option<Lapor>, Option<String>) {
+fn olah(ada: Option<Keadaan>, versi: &str, henti: Option<Henti>, fitur: Option<String>) -> (Keadaan, Option<Lapor>, Option<String>) {
     let baru = |k: &Keadaan| henti.filter(|h| h.waktu > k.henti_ms);
     let Some(k) = ada else {
         // Pertama kali: crash dari versi yang belum mencatat apa pun tidak dilaporkan.
@@ -152,6 +154,8 @@ fn olah(ada: Option<Keadaan>, versi: &str, henti: Option<Henti>) -> (Keadaan, Op
         (false, Some(h)) => (matches!(h.alasan, 4 | 5), false),
         (false, None) => (false, false),
     };
+    // Jalurnya tidak salah bila yang crash hanya shader satu fitur.
+    let (gagal, tukar) = (gagal || fitur.is_some(), tukar && fitur.is_none());
     let sama = k.versi == versi;
     let paksa = match k.mulai {
         _ if !sama => None,
@@ -159,7 +163,7 @@ fn olah(ada: Option<Keadaan>, versi: &str, henti: Option<Henti>) -> (Keadaan, Op
         _ => k.paksa,
     };
     let catatan = (!k.diberitahu && (gagal || (k.mulai.is_some() && h.is_some()))).then(|| k.catatan(&h.map_or(String::new(), |h| format!(": {}", h.label())), "kali ini", paksa));
-    let lapor = (gagal && sama && !k.diberitahu).then_some(Lapor { saat_dibuka: k.mulai.is_some(), kini: paksa });
+    let lapor = (gagal && sama && !k.diberitahu).then_some(Lapor { saat_dibuka: k.mulai.is_some(), kini: paksa, fitur });
     let k = Keadaan { versi: versi.into(), paksa, henti_ms: henti.map_or(k.henti_ms, |h| h.waktu.max(k.henti_ms)), gpu: k.gpu, ..Default::default() };
     (k, lapor, catatan)
 }
@@ -190,7 +194,10 @@ impl Sesi {
         std::fs::create_dir_all(data.join("log")).ok()?;
         let kunci = File::options().create(true).truncate(false).write(true).open(data.join("log").join("grafis.lock")).ok()?;
         kunci.try_lock().ok()?;
-        let (k, lapor, catatan) = olah(baca(data), versi, henti);
+        let ada = baca(data);
+        let baru = henti.filter(|h| ada.as_ref().is_some_and(|k| h.waktu > k.henti_ms));
+        let fitur = susun::periksa(data, versi, baru).and_then(|h| h.fitur);
+        let (k, lapor, catatan) = olah(ada, versi, henti, fitur);
         if let Some(t) = catatan {
             catatan::gagal(&t);
         }
@@ -233,7 +240,9 @@ fn kini<T>(f: impl FnOnce(&mut Sesi) -> T) -> Option<T> {
 }
 /// Dipanggil sekali sebelum grafis dimulai.
 pub fn buka(data: &Path, versi: &str, henti: Option<Henti>) -> Option<Lapor> {
-    let Some((s, lapor)) = Sesi::buka(data, versi, henti) else {
+    let sesi = Sesi::buka(data, versi, henti);
+    susun::pasang(data, versi);
+    let Some((s, lapor)) = sesi else {
         // CanCut kedua ikut jalur yang sudah dipilih, tanpa mengubah tandanya.
         *PAKSA.lock().unwrap() = baca(data).filter(|k| k.versi == versi).and_then(|k| k.paksa);
         return None;
@@ -254,12 +263,17 @@ pub fn gpu(nama: &str) {
     kini(|s| s.gpu(nama));
 }
 /// Catat bila GPU hilang. Tanpa ini hanya akibatnya yang terlihat, misalnya panik saat gambar berikutnya dikirim.
-pub fn awasi(gpu: &eframe::wgpu::Device) {
-    gpu.set_device_lost_callback(|sebab, pesan| catatan::catat(&format!("GPU hilang ({sebab:?}): {}", catatan::bersih(&pesan))));
+/// `hilang` menjadi benar supaya GPU itu tidak dipakai lagi.
+pub fn awasi(gpu: &eframe::wgpu::Device, hilang: Arc<AtomicBool>) {
+    gpu.set_device_lost_callback(move |sebab, pesan| {
+        hilang.store(true, Relaxed);
+        catatan::catat(&format!("GPU hilang ({sebab:?}): {}", catatan::bersih(&pesan)));
+    });
 }
 /// Berhenti karena galat yang pesannya langsung ditampilkan. Bila terjadi saat dibuka, kembalikan
 /// keterangan tentang jalur untuk pembukaan berikutnya.
 pub fn berhenti() -> Option<String> {
+    susun::lepas();
     MENUNGGU.store(false, Relaxed);
     let Some(mut s) = KINI.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         // Sudah lama tampil, atau tandanya dipegang CanCut lain.
@@ -297,10 +311,16 @@ pub fn gambar(siap: bool) -> bool {
 pub fn pesan_crash(data: &Path) -> String {
     let mut t = String::from("CanCut berhenti mendadak karena crash di luar kodenya, biasanya di driver kartu grafis.");
     let ada = baca(data);
+    let fitur = susun::intip(data);
     if let Some(k) = &ada {
-        catatan::gagal(&k.catatan("", "berikutnya", k.mulai.and_then(Jalur::lain)));
+        catatan::gagal(&k.catatan("", "berikutnya", if fitur.is_some() { k.paksa } else { k.mulai.and_then(Jalur::lain) }));
     }
     match ada {
+        Some(mut k) if fitur.is_some() => {
+            t = pesan_fitur(&fitur.unwrap());
+            k.diberitahu = true;
+            tulis(data, &k);
+        }
         Some(mut k) if k.mulai.is_some() => {
             t += &pesan_jalur(k.mulai.and_then(Jalur::lain));
             k.diberitahu = true;
@@ -309,6 +329,10 @@ pub fn pesan_crash(data: &Path) -> String {
         _ => t += "\n\nProyek disimpan otomatis. Buka CanCut lagi untuk melanjutkan.",
     }
     t
+}
+/// Pesan bila crash terjadi saat driver menyusun shader satu fitur.
+pub fn pesan_fitur(fitur: &str) -> String {
+    format!("CanCut tertutup saat kartu grafis menyiapkan {fitur}.\n\nFitur itu sekarang dimatikan supaya proyek Anda tetap bisa dibuka. Untuk mencobanya lagi, buka Pengaturan. Proyek disimpan otomatis.")
 }
 /// Yang akan dilakukan CanCut pada pembukaan berikutnya.
 pub fn pesan_jalur(kini: Option<Jalur>) -> String {
@@ -357,10 +381,10 @@ mod tests {
         let d = data("dx12");
         assert_eq!(mati(&d, "1", None, Biasa), (None, None));
         let (j, l) = mati(&d, "1", None, Dx12);
-        assert_eq!((j, l), (Some(Dx12), Some(Lapor { saat_dibuka: true, kini: Some(Dx12) })));
+        assert_eq!((j, l), (Some(Dx12), Some(Lapor { saat_dibuka: true, kini: Some(Dx12), fitur: None })));
         // DX12 juga gagal: kembali ke cara biasa, dengan pesan.
         let (mut s, l) = Sesi::buka(&d, "1", None).unwrap();
-        assert_eq!((s.paksa(), l), (None, Some(Lapor { saat_dibuka: true, kini: None })));
+        assert_eq!((s.paksa(), l), (None, Some(Lapor { saat_dibuka: true, kini: None, fitur: None })));
         s.mulai(Biasa);
         s.selesai();
         drop(s);
@@ -413,6 +437,18 @@ mod tests {
     }
 
     #[test]
+    fn crash_shader_fitur_tidak_menukar_jalur() {
+        let ada = |mulai| Keadaan { versi: "1".into(), mulai, ..Default::default() };
+        let f = || Some("efek Buram".to_string());
+        // Fitur dipakai begitu CanCut dibuka, sebelum pembukaannya dianggap berhasil.
+        let (k, l, _) = olah(Some(ada(Some(Gl))), "1", henti(9, 5, 11), f());
+        assert_eq!((k.paksa, l), (None, Some(Lapor { saat_dibuka: true, kini: None, fitur: f() })));
+        // Tanpa kabar dari sistem pun pengguna tetap diberi tahu.
+        let (_, l, _) = olah(Some(ada(None)), "1", None, f());
+        assert_eq!(l.unwrap().fitur, f());
+    }
+
+    #[test]
     fn crash_saat_dipakai_dilaporkan_sekali_tanpa_ganti_jalur() {
         let d = data("dipakai");
         // Crash dari versi sebelum ada catatan ini tidak dilaporkan.
@@ -423,7 +459,7 @@ mod tests {
         s.selesai();
         drop(s);
         let (s, l) = Sesi::buka(&d, "1", henti(9, 5, 11)).unwrap();
-        assert_eq!((s.paksa(), l), (None, Some(Lapor { saat_dibuka: false, kini: None })));
+        assert_eq!((s.paksa(), l), (None, Some(Lapor { saat_dibuka: false, kini: None, fitur: None })));
         drop(s);
         assert_eq!(Sesi::buka(&d, "1", henti(9, 5, 11)).unwrap().1, None);
         std::fs::remove_dir_all(&d).unwrap();

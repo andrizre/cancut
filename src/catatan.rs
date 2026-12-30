@@ -219,6 +219,7 @@ mod asli {
             if !r.is_null() {
                 let (code, at) = unsafe { ((*r).code, (*r).address) };
                 panggil(code);
+                crate::susun::rekam(code);
                 super::catat(&format!("berhenti mendadak: kode 0x{code:08X} di {}", tempat(at)));
             }
         }

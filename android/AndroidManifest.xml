@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -38,6 +39,7 @@
         </activity>
         <!-- Di proses sendiri: tidak memuat mesin CanCut, jadi tetap tampil walaupun CanCut crash. -->
         <activity android:name=".Pulih" android:exported="false" android:process=":pulih" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode" />
+        <activity android:name=".Galeri" android:exported="false" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection" />
         <service android:name=".Kerja" android:exported="false" android:foregroundServiceType="dataSync" />
         <receiver android:name=".Pasang" android:exported="false" />
     </application>

@@ -28,6 +28,7 @@ pub(super) fn row(ui: &mut egui::Ui, label: &str, v: &mut f32, range: RangeInclu
             Unit::Times => s.logarithmic(true).custom_formatter(|v, _| format!("{v:.2}x")).custom_parser(|s| s.trim_end_matches('x').trim().replace(',', ".").parse().ok()),
         };
         let r = ui.add(s);
+        super::kursor::letak(ui, label, r.rect);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, label));
         out = (r.changed(), r.drag_stopped() || r.lost_focus());
     });
@@ -67,6 +68,7 @@ const RAMPS: [(&str, &[(f64, f64)]); 7] = [
 
 impl App {
     pub(crate) fn inspector(&mut self, ui: &mut egui::Ui) {
+        super::kursor::catat(ui.ctx(), "panel", ui.max_rect());
         let c = pal(ui.ctx());
         let p = self.p.clone();
         let Some((t, cl)) = self.selection.first().and_then(|id| p.find(*id)) else {

@@ -155,41 +155,24 @@ impl App {
                 ui.selectable_value(&mut self.speech.voice, x.id.clone(), name(x));
             }
         });
-        ui.horizontal(|ui| {
-            ui.label("Tempo bicara");
-            ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(50.0);
-            ui.add(egui::Slider::new(&mut self.speech.rate, 0.5..=2.0).fixed_decimals(2).suffix("x"));
-        });
+        self.tempo_bicara(ui);
         if !v.iter().any(|x| x.language.starts_with("id")) {
             ui.label(egui::RichText::new(if crate::sistem::PONSEL { "Suara Indonesia belum ada di HP ini. Tambahkan lewat Setelan HP, Text-to-speech, lalu buka ulang CanCut." } else { "Suara Indonesia belum ada di Windows ini. Tambahkan lewat Setelan Windows, Waktu & bahasa, Ucapan, lalu buka ulang CanCut." }).color(c.dim).small());
         }
         true
     }
+    pub(super) fn tempo_bicara(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Tempo bicara");
+            ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(50.0);
+            ui.add(egui::Slider::new(&mut self.speech.rate, 0.5..=2.0).fixed_decimals(2).suffix("x"));
+        });
+    }
     /// Bacakan beberapa kalimat, masing-masing mulai pada waktunya: (mulai, ruang yang tersedia, teks).
     pub(crate) fn speak(&mut self, items: Vec<(Ticks, Option<Ticks>, String)>) {
-        let (dir, voice, rate) = (self.made_dir(), self.speech.voice.clone(), self.speech.rate);
-        self.background(
-            "Membuat suara dari teks".into(),
-            move |_, j| {
-                let n = items.len();
-                let mut out = vec![];
-                for (i, (at, room, text)) in items.into_iter().enumerate() {
-                    if j.cancelled() {
-                        anyhow::bail!("Dibatalkan");
-                    }
-                    let mut m = crate::tts::speak(&dir, &text, &voice, rate)?;
-                    // Kalau lebih panjang dari baris subtitle-nya, dipercepat secukupnya.
-                    if let Some(r) = room.filter(|r| m.duration > *r) {
-                        let k = (m.duration as f32 / r as f32).min(1.6);
-                        m = crate::tts::speak(&dir, &text, &voice, rate * k)?;
-                    }
-                    out.push((at, m));
-                    j.set((i + 1) as f32 / n as f32);
-                }
-                Ok(out)
-            },
-            Msg::Spoken,
-        );
+        let Some(by) = self.pembaca(super::bicara::Tunda::Ucap(items.clone())) else { return };
+        let (dir, rate) = (self.made_dir(), self.speech.rate);
+        self.background("Membuat suara dari teks".into(), move |_, j| super::bicara::bacakan(&dir, items, &by, rate, &j.cancel, |p| j.set(p)), Msg::Spoken);
     }
     /// Taruh media audio baru di timeline sebagai satu langkah undo.
     pub(crate) fn place_audio(&mut self, v: Vec<(Ticks, Media)>) {

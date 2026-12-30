@@ -65,8 +65,9 @@ enum Drag {
 
 impl Preview {
     pub fn new(rs: &egui_wgpu::RenderState) -> Preview {
-        let mut comp = Compositor::new(rs.device.clone(), rs.queue.clone());
-        comp.preload();
+        // Shader wgpu dan egui sudah jadi; berikutnya shader CanCut sendiri.
+        crate::susun::selesai_awal();
+        let comp = Compositor::new(rs.device.clone(), rs.queue.clone());
         super::pohon::trees();
         Preview { comp, rs: rs.clone(), text: TextRenderer::new(), looks: Default::default(), rupa: Default::default(), target: None, boxes: vec![], drag: None, cards: HashMap::new(), beat: Default::default(), last: None }
     }
@@ -76,6 +77,14 @@ impl Preview {
     /// Gambar terakhir belum memuat efeknya karena pustaka efek masih disiapkan.
     pub(crate) fn preparing(&self) -> bool {
         self.comp.pending
+    }
+    /// Fitur di gambar terakhir yang dilewati karena sedang dimatikan.
+    pub(crate) fn dimatikan(&self) -> Option<String> {
+        (!self.comp.off.kosong()).then(|| self.comp.off.fitur())
+    }
+    /// Contoh di panel kiri hanya memakai shader yang sudah ada, supaya melihat-lihat efek tidak memicu crash driver.
+    pub(crate) fn hemat(&self) -> bool {
+        self.comp.rawan()
     }
     pub fn families(&mut self) -> Vec<String> {
         self.text.families()
@@ -121,7 +130,9 @@ impl Preview {
             items.push(Item { layer: l, tex, matte, lut, maps: None });
         }
         let c = self.cards.get_mut(key).unwrap();
+        (self.comp.hemat, self.comp.kartu) = (self.comp.rawan(), true);
         self.comp.render_small(&items, p.background, &c.tex);
+        (self.comp.hemat, self.comp.kartu) = (false, false);
         c.shown = Shown { beat: self.beat.n, still, pending: self.comp.pending };
         let t = started.elapsed().as_secs_f64();
         self.beat.cost += t;
@@ -164,6 +175,7 @@ impl Preview {
             items.push(it);
         }
         let t = self.target.as_ref().unwrap();
+        self.comp.off = crate::susun::Perlu::DASAR;
         self.comp.render(&items, p.background, &t.0);
         (t.2, waiting || self.comp.pending)
     }
@@ -212,6 +224,7 @@ impl Preview {
 
 impl App {
     pub(crate) fn preview_panel(&mut self, ui: &mut egui::Ui) {
+        super::kursor::catat(ui.ctx(), "pemutar", ui.max_rect());
         let c = pal(ui.ctx());
         let fill = if self.full { c.stage } else if self.small { c.bg } else { c.panel };
         if !self.full && !self.small {
@@ -329,6 +342,10 @@ impl App {
         }
         if waiting && (preparing || !playing) {
             paint.text(rect.right_top() + vec2(-8.0, 8.0), egui::Align2::RIGHT_TOP, if preparing { "Menyiapkan efek…" } else { "Menyiapkan gambar…" }, egui::FontId::proportional(12.0), Color32::from_gray(210));
+        }
+        if let Some(f) = self.preview.as_ref().and_then(|p| p.dimatikan()) {
+            let t = paint.layout(format!("Dimatikan di perangkat ini: {f}"), egui::FontId::proportional(12.0), Color32::from_rgb(255, 200, 90), (rect.width() - 16.0).max(80.0));
+            paint.galley(rect.left_bottom() + vec2(8.0, -8.0 - t.size().y), t, Color32::WHITE);
         }
         let boxes: Vec<_> = self.preview.as_ref().unwrap().boxes.clone();
         let scale = rect.width() / w as f32;

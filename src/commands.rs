@@ -353,6 +353,16 @@ pub const AGENT_COMMANDS: &[(&str, &str, &str)] = &[
     ("cut_to_beat", "Pendekkan klip-klip di satu track agar pergantiannya jatuh di penanda ketukan (jalankan add_beats dulu).", r#"{"cmd":"cut_to_beat","track":1}"#),
     ("duck", "Kecilkan musik saat ada ucapan di klip lain. level = volume saat ada ucapan (0..1).", r#"{"cmd":"duck","clip":10,"level":0.25}"#),
     ("set_keyframe", "Animasikan x, y, scale, rotation, opacity, volume, atau warna (exposure, brightness, contrast, saturation, temperature, tint, hue) pada waktu timeline `at`. ease: linear, smooth, in, out, cubic, bounce, back, elastic, hold.", r#"{"cmd":"set_keyframe","clip":7,"prop":"scale","at":0,"value":1.0}"#),
+    ("remove_keyframe", "Hapus keyframe satu properti pada waktu timeline `at`. Tanpa at: semua keyframe properti itu.", r#"{"cmd":"remove_keyframe","clip":7,"prop":"scale","at":2.0}"#),
+    ("ungroup", "Urai klip gabungan kembali menjadi klip-klip asalnya.", r#"{"cmd":"ungroup","clip":7}"#),
+    ("duplicate_clip", "Gandakan klip; salinannya tepat setelah klip asal.", r#"{"cmd":"duplicate_clip","clip":7}"#),
+    ("move_clips", "Geser beberapa klip bersamaan sejauh `delta` detik (boleh negatif).", r#"{"cmd":"move_clips","clips":[7,8],"delta":-1.5}"#),
+    ("split_scenes", "Potong klip video di setiap pergantian adegan. Analisisnya bisa memakan waktu.", r#"{"cmd":"split_scenes","clip":7}"#),
+    ("cut_ranges", "Buang beberapa rentang dari klip lalu rapatkan. Waktunya detik SUMBER (di antara in dan out klip), bukan waktu timeline.", r#"{"cmd":"cut_ranges","clip":7,"ranges":[[2.0,3.5],[8.0,9.2]]}"#),
+    ("sync_audio", "Geser klip supaya suaranya pas dengan klip acuan dari kejadian yang sama.", r#"{"cmd":"sync_audio","clip":8,"reference":7}"#),
+    ("detach_audio", "Pisahkan suara dari klip video menjadi klip audio sendiri.", r#"{"cmd":"detach_audio","clip":7}"#),
+    ("add_track", "Tambah track kosong. kind: video, audio, atau text.", r#"{"cmd":"add_track","kind":"audio"}"#),
+    ("set_track", "Bisukan, sembunyikan, atau ganti nama track.", r#"{"cmd":"set_track","track":1,"muted":false,"hidden":false}"#),
 ];
 
 /// Nama filter, efek, transisi, dan sorotan kata yang boleh dipakai agent.
@@ -384,6 +394,10 @@ pub fn parse_agent_command(v: &Value) -> Result<Command> {
     if set.is_some_and(|s| matches!(s.lut, Some(Some(_)))) {
         bail!("Agent tidak boleh memilih file LUT");
     }
+    // Pengguna mengunci track supaya isinya tidak berubah, jadi agent tidak boleh membukanya.
+    if matches!(cmd, Command::SetTrack { locked: Some(_), .. }) {
+        bail!("Kunci track hanya boleh diubah pengguna");
+    }
     Ok(cmd)
 }
 
@@ -391,12 +405,41 @@ struct Undo {
     label: String,
     before: Arc<Project>,
     merge: Option<String>,
+    /// Langkah ini dikerjakan Agent AI.
+    agent: bool,
+}
+
+/// Hasil satu perintah yang sudah dihitung tetapi belum dipasang ke timeline.
+pub struct Siap {
+    dasar: Arc<Project>,
+    pub project: Arc<Project>,
+    pub out: Value,
+    label: String,
+}
+impl Siap {
+    pub fn berubah(&self) -> bool {
+        !Arc::ptr_eq(&self.dasar, &self.project)
+    }
+}
+/// Hitung hasil perintah tanpa mengubah timeline.
+pub fn coba(dasar: &Arc<Project>, cmd: &Command, sv: &dyn Services) -> Result<Siap> {
+    let mut p = (**dasar).clone();
+    let out = run(&mut p, cmd, sv)?;
+    let project = if p == **dasar {
+        dasar.clone()
+    } else {
+        tidy(&mut p);
+        Arc::new(p)
+    };
+    Ok(Siap { dasar: dasar.clone(), project, out, label: label(cmd) })
 }
 
 pub struct Editor {
     project: Arc<Project>,
     undo: Vec<Undo>,
     redo: Vec<(String, Arc<Project>)>,
+    /// Keadaan sebelum tiap permintaan ke Agent AI, supaya hasilnya bisa diurungkan sekaligus.
+    tanda: Vec<Arc<Project>>,
     /// Naik setiap ada perubahan.
     pub revision: u64,
 }
@@ -405,7 +448,7 @@ const UNDO_LIMIT: usize = 500;
 
 impl Editor {
     pub fn new(p: Project) -> Self {
-        Editor { project: Arc::new(p), undo: vec![], redo: vec![], revision: 0 }
+        Editor { project: Arc::new(p), undo: vec![], redo: vec![], tanda: vec![], revision: 0 }
     }
     pub fn project(&self) -> &Project {
         &self.project
@@ -418,23 +461,63 @@ impl Editor {
     }
     /// Perubahan beruntun dengan kunci yang sama (mis. menggeser slider) jadi satu langkah undo.
     pub fn apply_merged(&mut self, cmd: &Command, sv: &dyn Services, merge: Option<String>) -> Result<Value> {
-        let mut p = (*self.project).clone();
-        let out = run(&mut p, cmd, sv)?;
-        if p == *self.project {
-            return Ok(out);
+        let s = coba(&self.project, cmd, sv)?;
+        Ok(self.masuk(s, merge, false))
+    }
+    /// Pasang hasil dari `coba` yang dikerjakan agent. Kosong bila timeline sudah berubah sejak dihitung.
+    pub fn pasang(&mut self, s: Siap) -> Option<Value> {
+        Arc::ptr_eq(&s.dasar, &self.project).then(|| self.masuk(s, None, true))
+    }
+    fn masuk(&mut self, s: Siap, merge: Option<String>, agent: bool) -> Value {
+        if !s.berubah() {
+            return s.out;
         }
-        tidy(&mut p);
-        let before = std::mem::replace(&mut self.project, Arc::new(p));
+        let before = std::mem::replace(&mut self.project, s.project);
         let same = merge.is_some() && self.redo.is_empty() && self.undo.last().is_some_and(|u| u.merge == merge);
         if !same {
-            self.undo.push(Undo { label: label(cmd), before, merge });
+            self.undo.push(Undo { label: s.label, before, merge, agent });
             if self.undo.len() > UNDO_LIMIT {
-                self.undo.remove(0);
+                // Awal permintaan agent disimpan; yang dibuang langkah biasa di dekatnya.
+                let i = self.undo.iter().position(|u| !self.tanda.iter().any(|t| Arc::ptr_eq(t, &u.before))).unwrap_or(0);
+                self.undo.remove(i);
             }
         }
         self.redo.clear();
         self.revision += 1;
-        Ok(out)
+        s.out
+    }
+    /// Ingat keadaan sekarang sebagai awal satu permintaan ke agent.
+    pub fn tandai(&mut self) {
+        if !self.tanda.last().is_some_and(|t| Arc::ptr_eq(t, &self.project)) {
+            self.tanda.push(self.project.clone());
+        }
+        if self.tanda.len() > 20 {
+            self.tanda.remove(0);
+        }
+    }
+    /// Permintaan terakhir tidak mengubah apa pun, jadi tidak ada yang perlu diurungkan.
+    pub fn buang_tanda(&mut self) {
+        self.tanda.pop();
+    }
+    /// Tempat permintaan agent terakhir yang masih bisa diurungkan: (urutan tanda, urutan langkah undo).
+    fn tanda_terakhir(&self) -> Option<(usize, usize)> {
+        (0..self.tanda.len()).rev().find_map(|i| self.undo.iter().position(|u| Arc::ptr_eq(&u.before, &self.tanda[i])).map(|j| (i, j)))
+    }
+    pub fn bisa_urung_agent(&self) -> bool {
+        self.tanda_terakhir().is_some()
+    }
+    /// Ada perubahan pengguna sesudah permintaan itu, yang akan ikut diurungkan.
+    pub fn agent_campur(&self) -> bool {
+        self.tanda_terakhir().is_some_and(|(_, j)| self.undo[j..].iter().any(|u| !u.agent))
+    }
+    /// Kembalikan timeline seperti sebelum permintaan agent terakhir. Tetap bisa diulangi dengan `redo`.
+    pub fn urungkan_agent(&mut self) -> bool {
+        let Some((i, j)) = self.tanda_terakhir() else { return false };
+        while self.undo.len() > j {
+            self.undo();
+        }
+        self.tanda.truncate(i);
+        true
     }
     /// Akhiri penggabungan, mis. saat slider dilepas.
     pub fn seal(&mut self) {
@@ -459,7 +542,7 @@ impl Editor {
     pub fn redo(&mut self) -> Option<String> {
         let (label, p) = self.redo.pop()?;
         let before = std::mem::replace(&mut self.project, p);
-        self.undo.push(Undo { label: label.clone(), before, merge: None });
+        self.undo.push(Undo { label: label.clone(), before, merge: None, agent: false });
         self.revision += 1;
         Some(label)
     }

@@ -207,6 +207,9 @@ impl App {
             ui.label(RichText::new("Menyiapkan contoh efek…").color(pal(ui.ctx()).dim).small());
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
+        if self.preview.as_ref().is_some_and(|p| p.hemat()) {
+            ui.label(RichText::new("Contoh efek tampil setelah efeknya dipakai").color(pal(ui.ctx()).dim).small());
+        }
         let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(format!("{} Cari", ic::MAGNIFYING_GLASS)).desired_width(ui.available_width() - 8.0));
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Cari"));
         let q = self.search.trim().to_lowercase();
@@ -285,23 +288,7 @@ impl App {
             3 => self.sound_online(ui),
             5 => self.record_tab(ui),
             7 => self.copyright(ui),
-            4 => {
-                egui::ScrollArea::vertical().id_salt("teks-jadi-suara").auto_shrink(false).show(ui, |ui| {
-                    ui.label(RichText::new(format!("Dibacakan oleh suara {} di {} ini.", crate::sistem::NAMA, crate::sistem::PERANGKAT)).color(c.dim).small());
-                    // Teks panjang bergulir di kotaknya sendiri, supaya tombol di bawahnya tetap dekat.
-                    egui::ScrollArea::vertical().id_salt("kotak-suara").max_height(140.0).show(ui, |ui| {
-                        let r = ui.add(egui::TextEdit::multiline(&mut self.speech.text).desired_rows(4).desired_width(f32::INFINITY).hint_text("Tulis kalimat yang dibacakan"));
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Kalimat yang dibacakan"));
-                    });
-                    let ok = self.voice_picker(ui);
-                    if wide(ui, ok && !self.speech.text.trim().is_empty(), "Buat suara") {
-                        self.speak(vec![(self.playhead, None, self.speech.text.clone())]);
-                    }
-                    if !self.subtitles().is_empty() && ui.add_enabled(ok, egui::Button::new("Bacakan semua subtitle")).clicked() {
-                        self.speak_subtitles();
-                    }
-                });
-            }
+            4 => self.tab_bicara(ui),
             _ => {
                 ui.label(RichText::new("Cari ketukan musik, lalu potong video mengikuti ketukannya. Penanda juga bisa dipasang sendiri dengan tombol M.").color(c.dim));
                 let music = self.selection.iter().copied().find(|id| self.p.clip(*id).and_then(|c| c.media_id()).and_then(|m| self.p.media(m)).is_some_and(|m| m.has_audio)).or_else(|| self.p.tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips).next().map(|c| c.id));
@@ -334,10 +321,10 @@ impl App {
     pub(crate) fn main_track(&self) -> Option<u64> {
         self.p.tracks.iter().find(|t| t.kind == TrackKind::Video).map(|t| t.id)
     }
-    pub(crate) fn speak_subtitles(&mut self) {
+    /// Baris subtitle untuk dibacakan: (mulai, ruang sampai baris berikutnya, teks).
+    pub(super) fn baris_ucapan(&self) -> Vec<(Ticks, Option<Ticks>, String)> {
         let v = self.subtitles();
-        let items = v.iter().enumerate().map(|(i, s)| (s.1, v.get(i + 1).map(|n| n.1 - s.1), s.3.clone())).filter(|x| !x.2.trim().is_empty()).collect();
-        self.speak(items);
+        v.iter().enumerate().map(|(i, s)| (s.1, v.get(i + 1).map(|n| n.1 - s.1), s.3.clone())).filter(|x| !x.2.trim().is_empty()).collect()
     }
 
     fn media_tab(&mut self, ui: &mut egui::Ui, sub: usize) {
@@ -659,7 +646,8 @@ impl App {
                 if self.speech.voice.is_empty() {
                     self.speech.voice = self.speech.voices.as_ref().and_then(|v| v.first()).map(|v| v.id.clone()).unwrap_or_default();
                 }
-                self.speak_subtitles();
+                let v = self.baris_ucapan();
+                self.speak(v);
             }
         });
         self.caption_files(ui);

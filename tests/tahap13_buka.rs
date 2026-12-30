@@ -44,6 +44,16 @@ fn pengaturan() -> WgpuSetupCreateNew {
     WgpuSetupCreateNew { instance_descriptor: wgpu::InstanceDescriptor { backends: s.instance_descriptor.backends, ..wgpu::InstanceDescriptor::new_without_display_handle() }, ..s }
 }
 
+/// Issue #33: wgpu menyusun shader komputasi untuk fitur yang tidak dipakai CanCut, dan compiler driver HP tertentu crash.
+#[test]
+fn wgpu_tidak_menyusun_shader_yang_tidak_dipakai() {
+    let (_g, _d) = giliran();
+    let mut o = eframe::NativeOptions::default();
+    compositor::fit_window(&mut o);
+    let WgpuSetup::CreateNew(s) = o.wgpu_options.wgpu_setup else { panic!("pengaturan berubah") };
+    assert!(!s.instance_descriptor.flags.contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
+}
+
 /// Issue #40: GPU hilang saat gambar pertama dikirim, dan egui-wgpu panik karena tidak mendapat staging buffer.
 #[test]
 fn gpu_hilang_saat_dibuka_pindah_ke_dx12() {

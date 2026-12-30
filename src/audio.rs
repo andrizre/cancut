@@ -388,11 +388,93 @@ struct Shared {
     fill: Mutex<i64>,
     level: [AtomicU32; 2],
 }
+/// Jam pemutar. Patokannya jumlah sampel yang benar-benar sudah diambil perangkat, jadi tetap benar
+/// walaupun perangkat meminta suara beberapa potong sekaligus, dan tidak pernah berjalan mundur.
 struct Clock {
     /// Sampel timeline yang terdengar pada `at`.
     pos: f64,
     at: Instant,
+    /// Kecepatan jam. Selisih kecil dikejar atau ditunggu sedikit demi sedikit lewat angka ini.
+    laju: f64,
+    /// Sampel pertama sejak diputar; sebelum itu belum ada yang terdengar.
+    awal: f64,
+    /// Sampel berikutnya yang akan diambil perangkat. Yang belum diambil tidak mungkin sudah terdengar.
+    diambil: f64,
+    /// Panjang potongan terakhir (detik).
+    potong: f64,
     running: bool,
+    /// Tanpa perangkat suara jam berjalan sendiri.
+    sendiri: bool,
+}
+impl Clock {
+    fn mulai(n: i64, sendiri: bool, kini: Instant) -> Clock {
+        let n = n as f64;
+        Clock { pos: n, at: kini, laju: 1.0, awal: n, diambil: n, potong: 0.0, running: sendiri, sendiri }
+    }
+    fn lewat(&self, kini: Instant) -> f64 {
+        kini.saturating_duration_since(self.at).as_secs_f64()
+    }
+    fn jalan(&self, kini: Instant) -> f64 {
+        let p = self.pos + if self.running { self.lewat(kini) * self.laju * SAMPLE_RATE as f64 } else { 0.0 };
+        if self.sendiri { p } else { p.min(self.diambil) }
+    }
+    fn posisi(&self, kini: Instant) -> f64 {
+        self.jalan(kini).max(self.awal)
+    }
+    /// Perangkat baru saja mengambil `used` sampel; yang pertama terdengar setelah `delay`.
+    fn ambil(&mut self, used: usize, delay: Duration, kini: Instant) {
+        let rate = SAMPLE_RATE as f64;
+        let terdengar = self.diambil - delay.as_secs_f64() * rate;
+        // Potongan yang menyusul seketika adalah satu rombongan: hanya yang pertama menunjukkan waktu.
+        let patokan = self.lewat(kini) >= self.potong * 0.5;
+        if self.running {
+            self.pos = self.jalan(kini);
+            let beda = (terdengar - self.pos) / rate;
+            if patokan && beda > 0.25 {
+                (self.pos, self.laju) = (terdengar, 1.0);
+            } else if patokan {
+                self.laju = (1.0 + 4.0 * beda).clamp(0.0, 2.0);
+            }
+        } else {
+            (self.pos, self.running) = (terdengar, true);
+        }
+        (self.at, self.potong) = (kini, used as f64 / rate);
+        self.diambil += used as f64;
+    }
+    fn henti(&mut self, kini: Instant) {
+        (self.pos, self.running) = (self.posisi(kini), false);
+    }
+}
+impl Shared {
+    fn baru(sendiri: bool) -> Shared {
+        Shared {
+            queue: Mutex::new(VecDeque::new()),
+            mix: RwLock::new(None),
+            playing: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            clock: Mutex::new(Clock { running: false, ..Clock::mulai(0, sendiri, Instant::now()) }),
+            fill: Mutex::new(0),
+            level: Default::default(),
+        }
+    }
+    fn putar(&self, n: i64, sendiri: bool, kini: Instant) {
+        let mut f = self.fill.lock().unwrap();
+        *f = n;
+        // Antrean tetap dipegang supaya perangkat tidak menghitung sampel lama ke jam yang baru.
+        let mut q = self.queue.lock().unwrap();
+        q.clear();
+        *self.clock.lock().unwrap() = Clock::mulai(n, sendiri, kini);
+        self.playing.store(true, Relaxed);
+    }
+    fn jeda(&self, kini: Instant) {
+        let mut q = self.queue.lock().unwrap();
+        self.playing.store(false, Relaxed);
+        q.clear();
+        self.clock.lock().unwrap().henti(kini);
+    }
+    fn posisi(&self, kini: Instant) -> f64 {
+        self.clock.lock().unwrap().posisi(kini)
+    }
 }
 
 pub struct Player {
@@ -405,15 +487,7 @@ const AHEAD: usize = 9600;
 
 impl Player {
     pub fn new(sound: bool) -> Player {
-        let s = Arc::new(Shared {
-            queue: Mutex::new(VecDeque::new()),
-            mix: RwLock::new(None),
-            playing: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
-            clock: Mutex::new(Clock { pos: 0.0, at: Instant::now(), running: false }),
-            fill: Mutex::new(0),
-            level: Default::default(),
-        });
+        let s = Arc::new(Shared::baru(false));
         let stream = if sound { open(s.clone()).ok() } else { None };
         let has_device = stream.is_some();
         let w = s.clone();
@@ -441,16 +515,10 @@ impl Player {
         *self.s.mix.write().unwrap() = Some(m);
     }
     pub fn play(&self, from: Ticks) {
-        let n = from / TICKS_PER_SAMPLE;
-        let mut f = self.s.fill.lock().unwrap();
-        *f = n;
-        self.s.queue.lock().unwrap().clear();
-        *self.s.clock.lock().unwrap() = Clock { pos: n as f64, at: Instant::now(), running: !self.has_device };
-        self.s.playing.store(true, Relaxed);
+        self.s.putar(from / TICKS_PER_SAMPLE, !self.has_device, Instant::now());
     }
     pub fn pause(&self) {
-        self.s.playing.store(false, Relaxed);
-        self.s.queue.lock().unwrap().clear();
+        self.s.jeda(Instant::now());
         for l in &self.s.level {
             l.store(0, Relaxed);
         }
@@ -460,9 +528,7 @@ impl Player {
     }
     /// Posisi yang sedang terdengar; jam audio adalah patokan gambar.
     pub fn position(&self) -> Ticks {
-        let c = self.s.clock.lock().unwrap();
-        let run = if c.running && self.playing() { c.at.elapsed().as_secs_f64().min(if self.has_device { 0.25 } else { f64::MAX }) } else { 0.0 };
-        ((c.pos + run * SAMPLE_RATE as f64) * TICKS_PER_SAMPLE as f64) as Ticks
+        (self.s.posisi(Instant::now()) * TICKS_PER_SAMPLE as f64) as Ticks
     }
     pub fn level(&self) -> [f32; 2] {
         [0, 1].map(|i| f32::from_bits(self.s.level[i].load(Relaxed)))
@@ -482,64 +548,258 @@ fn open(s: Arc<Shared>) -> Result<cpal::Stream> {
         bail!("Format suara perangkat tidak didukung");
     }
     let (rate, ch) = (cfg.sample_rate() as f64, cfg.channels() as usize);
-    let step = SAMPLE_RATE as f64 / rate;
-    let (mut frac, mut cur, mut next) = (1.0f64, [0f32; 2], [0f32; 2]);
+    let mut keluar = Keluar::baru(rate);
     let stream = dev.build_output_stream(
         cfg.config(),
         move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
-            out.fill(0.0);
-            if !s.playing.load(Relaxed) {
-                return;
-            }
-            let Ok(mut q) = s.queue.lock() else { return };
-            let mut used = 0usize;
-            let mut peak = [0f32; 2];
-            for o in out.chunks_mut(ch) {
-                frac += step;
-                while frac >= 1.0 {
-                    frac -= 1.0;
-                    cur = next;
-                    let Some(v) = q.pop_front() else { break };
-                    next = v;
-                    used += 1;
-                }
-                for i in 0..2 {
-                    let v = cur[i] + (next[i] - cur[i]) * frac as f32;
-                    peak[i] = peak[i].max(v.abs());
-                    if ch == 1 {
-                        o[0] += v * 0.5;
-                    } else {
-                        o[i] = v;
-                    }
-                }
-            }
-            drop(q);
-            if used > 0
-                && let Ok(mut c) = s.clock.lock()
-            {
-                let t = info.timestamp();
-                let delay = t.playback.checked_duration_since(t.callback).unwrap_or_default().min(Duration::from_millis(400));
-                if !c.running {
-                    // Sampel pertama baru terdengar setelah jeda perangkat.
-                    c.pos -= delay.as_secs_f64() * SAMPLE_RATE as f64;
-                    c.running = true;
-                    c.at = Instant::now();
-                } else {
-                    let now = c.pos + c.at.elapsed().as_secs_f64() * SAMPLE_RATE as f64;
-                    let played = c.pos + used as f64;
-                    // Ikuti jam perangkat, tetapi haluskan getaran waktunya.
-                    c.pos = if (now - played).abs() > 2400.0 { played } else { now + (played - now) * 0.1 };
-                    c.at = Instant::now();
-                }
-            }
-            for i in 0..2 {
-                let old = f32::from_bits(s.level[i].load(Relaxed));
-                s.level[i].store(peak[i].max(old * 0.85).to_bits(), Relaxed);
-            }
+            let t = info.timestamp();
+            let delay = t.playback.checked_duration_since(t.callback).unwrap_or_default().min(Duration::from_millis(400));
+            keluar.isi(&s, out, ch, delay, Instant::now());
         },
         |_| {},
         None,
     )?;
     stream.play()?;
     Ok(stream)
+}
+
+/// Pengisi suara ke perangkat, dengan perubahan laju sampel bila perlu.
+struct Keluar {
+    step: f64,
+    frac: f64,
+    cur: Stereo,
+    next: Stereo,
+}
+impl Keluar {
+    fn baru(rate: f64) -> Keluar {
+        Keluar { step: SAMPLE_RATE as f64 / rate, frac: 1.0, cur: [0.0; 2], next: [0.0; 2] }
+    }
+    /// Penuhi satu permintaan perangkat; bunyi pertamanya terdengar setelah `delay`.
+    fn isi(&mut self, s: &Shared, out: &mut [f32], ch: usize, delay: Duration, kini: Instant) {
+        out.fill(0.0);
+        if !s.playing.load(Relaxed) {
+            return;
+        }
+        let Ok(mut q) = s.queue.lock() else { return };
+        let mut used = 0usize;
+        let mut peak = [0f32; 2];
+        for o in out.chunks_mut(ch) {
+            self.frac += self.step;
+            while self.frac >= 1.0 {
+                self.frac -= 1.0;
+                self.cur = self.next;
+                let Some(v) = q.pop_front() else { break };
+                self.next = v;
+                used += 1;
+            }
+            for i in 0..2 {
+                let v = self.cur[i] + (self.next[i] - self.cur[i]) * self.frac as f32;
+                peak[i] = peak[i].max(v.abs());
+                if ch == 1 {
+                    o[0] += v * 0.5;
+                } else {
+                    o[i] = v;
+                }
+            }
+        }
+        if used > 0
+            && let Ok(mut c) = s.clock.lock()
+        {
+            c.ambil(used, delay, kini);
+        }
+        drop(q);
+        for i in 0..2 {
+            let old = f32::from_bits(s.level[i].load(Relaxed));
+            s.level[i].store(peak[i].max(old * 0.85).to_bits(), Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const MS: f64 = SAMPLE_RATE as f64 / 1000.0;
+
+    /// Perangkat suara tiruan dengan waktu buatan. Meminta `n` potong 20 ms beruntun setiap `n` x 20 ms.
+    struct Alat {
+        s: Shared,
+        k: Keluar,
+        t0: Instant,
+        n: usize,
+        /// Milidetik sejak `t0`.
+        t: f64,
+        ke: usize,
+        /// Jeda yang dilaporkan ikut bertambah selama rombongan, seperti perangkat yang mengukur isi penyangganya.
+        teliti: bool,
+        /// (mulai terdengar, sampel pertama, jumlah), menurut perangkatnya.
+        bunyi: Vec<(f64, f64, f64)>,
+        isi: i64,
+        lihat: f64,
+        mundur: usize,
+        /// Selisih terbesar jam dari bunyi sebenarnya (ms), setelah `mulai_ukur`.
+        beda: f64,
+        mulai_ukur: f64,
+    }
+    const JEDA: f64 = 30.0;
+    impl Alat {
+        fn baru(n: usize, teliti: bool) -> Alat {
+            Alat { s: Shared::baru(false), k: Keluar::baru(48000.0), t0: Instant::now(), n, t: 0.0, ke: 0, teliti, bunyi: vec![], isi: 0, lihat: f64::MIN, mundur: 0, beda: 0.0, mulai_ukur: 0.0 }
+        }
+        fn kini(&self) -> Instant {
+            self.t0 + Duration::from_secs_f64(self.t / 1000.0)
+        }
+        fn putar(&mut self, ms: f64) {
+            self.s.putar((ms * MS) as i64, false, self.kini());
+            (self.isi, self.lihat, self.mulai_ukur, self.beda) = ((ms * MS) as i64, f64::MIN, self.t + 1000.0, 0.0);
+            self.bunyi.clear();
+        }
+        fn terdengar(&self) -> Option<f64> {
+            let b = self.bunyi.iter().rev().find(|b| b.0 <= self.t)?;
+            Some((b.1 + (self.t - b.0) * MS).min(b.1 + b.2) / MS)
+        }
+        /// Jalankan sampai `ms`; `ada` = sampel yang tersedia untuk satu potong (960 = cukup).
+        fn jalan(&mut self, ms: f64, ada: impl Fn(f64) -> usize) {
+            let akhir = self.t + ms;
+            while self.t < akhir {
+                // Satu langkah 5 ms: rombongan bila waktunya, lalu gambar layar.
+                if self.ke as f64 * self.n as f64 * 20.0 <= self.t {
+                    let awal = self.ke as f64 * self.n as f64 * 20.0;
+                    for i in 0..self.n {
+                        let main = self.s.playing.load(Relaxed);
+                        let a = if main { ada(self.t).min(960) } else { 0 };
+                        self.s.queue.lock().unwrap().extend(std::iter::repeat_n([0.5f32; 2], a));
+                        let mut out = [0f32; 1920];
+                        let jeda = JEDA + if self.teliti { i as f64 * 20.0 } else { 0.0 };
+                        let kini = self.kini() + Duration::from_micros(200 * i as u64);
+                        self.k.isi(&self.s, &mut out, 2, Duration::from_secs_f64(jeda / 1000.0), kini);
+                        if a > 0 {
+                            self.bunyi.push((awal + JEDA + i as f64 * 20.0, self.isi as f64, a as f64));
+                            self.isi += a as i64;
+                        }
+                    }
+                    self.ke += 1;
+                }
+                self.t += 5.0;
+                self.gambar();
+            }
+        }
+        fn gambar(&mut self) {
+            let p = self.s.posisi(self.kini()) / MS;
+            self.mundur += (p < self.lihat - 1e-6) as usize;
+            self.lihat = p;
+            if self.t > self.mulai_ukur
+                && let Some(b) = self.terdengar()
+            {
+                self.beda = self.beda.max((p - b).abs());
+            }
+        }
+    }
+    const CUKUP: fn(f64) -> usize = |_| 960;
+
+    #[test]
+    fn jam_mengikuti_suara_yang_diminta_beruntun() {
+        for n in [1, 2, 4, 5] {
+            for teliti in [false, true] {
+                let mut a = Alat::baru(n, teliti);
+                a.putar(0.0);
+                a.jalan(10_000.0, CUKUP);
+                println!("  {n} x 20 ms, jeda teliti {teliti}: {:.0} ms, mundur {}, beda {:.1} ms", a.lihat, a.mundur, a.beda);
+                assert_eq!(a.mundur, 0, "{n} x 20 ms, teliti {teliti}");
+                assert!((a.lihat - 9970.0).abs() < 25.0, "{n} x 20 ms, teliti {teliti}: jam di {:.0} ms", a.lihat);
+                assert!(a.beda < 25.0, "{n} x 20 ms, teliti {teliti}: gambar meleset {:.1} ms dari suara", a.beda);
+            }
+        }
+    }
+
+    #[test]
+    fn suara_yang_habis_di_tengah_menahan_jam() {
+        for n in [1, 2, 4, 5] {
+            let mut a = Alat::baru(n, true);
+            a.putar(0.0);
+            a.jalan(2000.0, CUKUP);
+            // Setengah potong, lalu kosong 300 ms.
+            a.jalan(n as f64 * 20.0, |_| 480);
+            let habis = a.isi as f64 / MS;
+            a.jalan(300.0, |_| 0);
+            assert!(a.lihat <= habis + 1e-6, "{n} x 20 ms: jam di {:.0} ms, padahal suara habis di {habis:.0} ms", a.lihat);
+            a.mulai_ukur = a.t + 1000.0;
+            a.beda = 0.0;
+            a.jalan(4000.0, CUKUP);
+            println!("  {n} x 20 ms: mundur {}, beda sesudahnya {:.1} ms", a.mundur, a.beda);
+            assert_eq!(a.mundur, 0, "{n} x 20 ms");
+            assert!(a.beda < 25.0, "{n} x 20 ms: {:.1} ms", a.beda);
+        }
+    }
+
+    #[test]
+    fn jeda_lalu_putar_lagi_tidak_membuat_jam_mundur() {
+        for n in [1, 2, 4, 5] {
+            let mut a = Alat::baru(n, true);
+            a.putar(0.0);
+            // Berhenti di antara dua rombongan.
+            a.jalan(2015.0, CUKUP);
+            let tadi = a.lihat;
+            a.s.jeda(a.kini());
+            a.gambar();
+            assert!((a.lihat - tadi).abs() < 1e-6, "{n} x 20 ms: jeda memindahkan jam dari {tadi:.1} ke {:.1}", a.lihat);
+            a.jalan(500.0, CUKUP);
+            assert!((a.lihat - tadi).abs() < 1e-6, "jam berjalan saat jeda");
+            let dari = a.lihat;
+            a.putar(dari);
+            a.gambar();
+            assert!((a.lihat - dari).abs() < 0.1, "{n} x 20 ms: mulai lagi di {:.1}, bukan {dari:.1}", a.lihat);
+            a.jalan(3000.0, CUKUP);
+            assert_eq!(a.mundur, 0, "{n} x 20 ms");
+            assert!(a.beda < 25.0, "{n} x 20 ms: {:.1} ms", a.beda);
+        }
+    }
+
+    #[test]
+    fn lompat_posisi_langsung_dan_tepat() {
+        for n in [1, 2, 4, 5] {
+            let mut a = Alat::baru(n, true);
+            a.putar(0.0);
+            a.jalan(1500.0, CUKUP);
+            for ke in [60_000.0, 5000.0] {
+                a.putar(ke);
+                a.gambar();
+                assert!((a.lihat - ke).abs() < 0.1, "{n} x 20 ms: lompat ke {ke}, jam di {:.1}", a.lihat);
+                a.jalan(2000.0, CUKUP);
+                assert_eq!(a.mundur, 0, "{n} x 20 ms, lompat ke {ke}");
+                assert!(a.beda < 25.0 && (a.lihat - ke - 1970.0).abs() < 105.0, "{n} x 20 ms, lompat ke {ke}: beda {:.1}, jam {:.0}", a.beda, a.lihat);
+            }
+        }
+    }
+
+    #[test]
+    fn jeda_perangkat_yang_berubah_tidak_memundurkan_jam() {
+        let (mut c, t) = (Clock::mulai(0, false, Instant::now()), Instant::now());
+        let (mut lihat, mut mundur) = (0.0, 0);
+        for i in 0..500u64 {
+            let kini = t + Duration::from_millis(i * 20);
+            // Penunjuk waktu perangkat kadang gagal dibaca, lalu jedanya berubah besar (mis. pindah ke Bluetooth).
+            let delay = match i {
+                0..100 => 40,
+                100..110 => 0,
+                110..300 => 40,
+                _ => 380,
+            };
+            c.ambil(960, Duration::from_millis(delay), kini);
+            for j in 0..4 {
+                let p = c.posisi(kini + Duration::from_millis(j * 5));
+                mundur += (p < lihat) as usize;
+                lihat = p;
+            }
+        }
+        assert_eq!(mundur, 0);
+        let benar = 499.0 * 20.0 + 15.0 - 380.0;
+        assert!((lihat / MS - benar).abs() < 25.0, "jam di {:.0} ms, seharusnya {benar:.0} ms", lihat / MS);
+    }
+
+    #[test]
+    fn tanpa_perangkat_suara_jam_tetap_berjalan() {
+        let (s, t) = (Shared::baru(true), Instant::now());
+        s.putar(4800, true, t);
+        assert_eq!(s.posisi(t + Duration::from_secs(5)), 4800.0 + 240_000.0);
+    }
 }

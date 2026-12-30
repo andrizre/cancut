@@ -1,3 +1,5 @@
+// Shader satu lapisan gambar. Baris yang diawali //# dibaca `src/susun.rs`, yang hanya memasukkan bagian yang dipakai:
+// //#bila A B = ada A atau B, //#tanpa A = tidak ada A, //#akhir = tutupnya, //#jenis = buang nomor efek yang tidak dipakai.
 struct U {
   m0: vec4f, m1: vec4f, crop: vec4f, stab0: vec4f, stab1: vec4f,
   c1: vec4f, c2: vec4f, c3: vec4f, chroma: vec4f, chroma2: vec4f,
@@ -33,9 +35,11 @@ struct U {
 @group(0) @binding(8) var tint: texture_2d<f32>;
 @group(0) @binding(9) var touch: texture_2d<f32>;
 
+//#bila FX
 /// Titik klip sebelum digeser efek.
 var<private> uv0: vec2f;
 
+//#akhir
 struct V { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) canvas: vec2f };
 
 const TAU: f32 = 6.2831853;
@@ -74,18 +78,24 @@ fn area(p: vec2f, foot: vec2f, n: i32) -> vec4f {
   return vec4f(s.rgb / max(s.a, 0.0001), s.a);
 }
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+//#bila ORANG
 fn cbcr(c: vec3f) -> vec2f {
   return vec2f(dot(c, vec3f(-0.1687, -0.3313, 0.5)), dot(c, vec3f(0.5, -0.4187, -0.0813)));
 }
+//#akhir
+//#bila FX WARNA USAP
 fn hash(p: vec2f) -> f32 {
   var q = fract(p * vec2f(0.1031, 0.1030));
   q += dot(q, q.yx + 33.33);
   return fract((q.x + q.y) * q.x);
 }
+//#akhir
+//#bila FX WARNA USAP
 fn rot(v: vec2f, a: f32) -> vec2f {
   let c = cos(a); let s = sin(a);
   return vec2f(v.x * c - v.y * s, v.x * s + v.y * c);
 }
+//#akhir
 
 // ---------- Ruang klip ----------
 
@@ -96,8 +106,13 @@ fn place(q0: vec2f) -> vec2f {
   if (u.tone2.w > 0.5) { q.y = 1.0 - q.y; }
   let c = mix(u.crop.xy, u.crop.zw, q) - 0.5;
   let p = vec2f(dot(u.stab0.xyz, vec3f(c, 1.0)), dot(u.stab1.xyz, vec3f(c, 1.0))) + 0.5;
+//#tanpa ORANG
+  return p;
+//#akhir
+//#bila ORANG
   if (u.skin.z < 0.5 || any(p < vec2f(0.0)) || any(p > vec2f(1.0))) { return p; }
   return clamp(p + textureSampleLevel(warp, samp, p, 0.0).xy, vec2f(0.0), vec2f(1.0));
+//#akhir
 }
 /// Ukuran klip dalam satuan tinggi kanvas.
 fn size() -> vec2f { return vec2f(u.texel.z, 1.0) * u.canvas.z; }
@@ -114,6 +129,7 @@ fn shot(q0: vec2f, foot: vec2f, n: i32) -> vec4f {
   let c = area(p, foot, n);
   return vec4f(c.rgb * c.a, c.a);
 }
+//#bila FX WARNA ORANG
 /// Satu contoh saja, tanpa rata-rata.
 fn pick(q0: vec2f) -> vec4f {
   var q = q0;
@@ -140,6 +156,8 @@ fn disk(q: vec2f, r: f32, n: i32) -> vec4f {
   }
   return s / w;
 }
+//#akhir
+//#bila ORANG
 /// Orang di titik gambar sumber, sudah termasuk sapuan kuas potong latar.
 fn person(p: vec2f) -> f32 {
   var m = 1.0;
@@ -153,6 +171,8 @@ fn person(p: vec2f) -> f32 {
   }
   return m;
 }
+//#akhir
+//#bila FX
 fn amount(kind: i32) -> f32 {
   for (var i = 0; i < 5; i++) {
     if (i32(u.fx[i].x) == kind) { return u.fx[i].y; }
@@ -173,6 +193,7 @@ fn soft(q: vec2f, foot: vec2f, n: i32) -> vec4f {
     let a = u.fx[i].y;
     if (a <= 0.0) { continue; }
     let t = u.fx[i].w * u.fx[i].z;
+//#jenis
     switch (k) {
       case 1: { m = 1; cnt = 56; r = pow(a, 1.5) * 0.1; }
       case 2, 27: { m = k; cnt = 32; r = a * 0.3; }
@@ -223,6 +244,7 @@ fn distort(q0: vec2f) -> vec2f {
     let k = i32(u.fx[i].x);
     let a = u.fx[i].y;
     let t = u.fx[i].w * u.fx[i].z;
+//#jenis
     switch (k) {
       case 6: {
         let step = floor(t * 12.0);
@@ -277,6 +299,7 @@ fn stylize(c0: vec3f, a0: f32, q: vec2f, foot: vec2f) -> vec4f {
     let a = u.fx[i].y;
     let sp = u.fx[i].z;
     let t = u.fx[i].w * sp;
+//#jenis
     switch (k) {
       case 4: {
         let b = disk(q, 0.02 + a * 0.05, 32).rgb;
@@ -371,8 +394,10 @@ fn stylize(c0: vec3f, a0: f32, q: vec2f, foot: vec2f) -> vec4f {
   return vec4f(clamp(c, vec3f(0.0), vec3f(1.0)), al);
 }
 
+//#akhir
 // ---------- Bentuk ----------
 
+//#bila BENTUK EFEK
 fn heart(p0: vec2f) -> f32 {
   let p = vec2f(abs(p0.x), p0.y);
   if (p.x + p.y > 1.0) { return length(p - vec2f(0.25, 0.75)) - 0.35355; }
@@ -392,6 +417,8 @@ fn star(p0: vec2f, r: f32) -> f32 {
   return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
 }
 
+//#akhir
+//#bila BENTUK
 fn blend1(b: f32, s: f32, k: i32) -> f32 {
   switch (k) {
     case 1: { return min(b, s); }
@@ -413,13 +440,20 @@ fn blend1(b: f32, s: f32, k: i32) -> f32 {
   }
 }
 
+//#akhir
 @fragment fn fs(v: V) -> @location(0) vec4f {
   let foot = vec2f(length(vec2f(dpdx(v.uv.x), dpdy(v.uv.x))), length(vec2f(dpdx(v.uv.y), dpdy(v.uv.y)))) * (u.crop.zw - u.crop.xy);
   let taps = i32(u.info.w);
+//#bila FX
   uv0 = v.uv;
   let q = distort(v.uv);
   dq = q;
+//#akhir
+//#tanpa FX
+  let q = v.uv;
+//#akhir
   let p = place(q);
+//#bila FX
   // Pisah warna: sendiri, atau bagian dari glitch dan VHS.
   let split = amount(5) * 0.03 + amount(6) * 0.018 + amount(10) * 0.006;
   var cs = vec4f(0.0);
@@ -433,10 +467,17 @@ fn blend1(b: f32, s: f32, k: i32) -> f32 {
     if (i == 0) { cs.g = x.g; } else if (i == 1) { cs.r = x.r; } else { cs.b = x.b; }
     cs.a = max(cs.a, x.a);
   }
+//#akhir
+//#tanpa FX
+  let cs = shot(q, foot, taps);
+//#akhir
   var a = cs.a;
   var c = cs.rgb / max(cs.a, 0.0001);
+//#bila WARNA ORANG
   let t = max(u.texel.xy, foot * 0.5);
+//#akhir
 
+//#bila ORANG
   let dn = u.c3.y;
   if (dn > 0.0) {
     // Penghalus yang menjaga tepi (bilateral 5x5).
@@ -518,12 +559,16 @@ fn blend1(b: f32, s: f32, k: i32) -> f32 {
     }
     c = mix(c, h.rgb / max(h.a, 0.0001), smoothstep(0.1, 0.6, hands.a));
   }
+//#akhir
+//#bila WARNA
   let sh = u.c3.x;
   if (sh != 0.0) {
     let b = (fetch(p + vec2f(t.x, 0.0)).rgb + fetch(p - vec2f(t.x, 0.0)).rgb + fetch(p + vec2f(0.0, t.y)).rgb + fetch(p - vec2f(0.0, t.y)).rgb) * 0.25;
     c = clamp(c + (c - b) * sh * 2.0, vec3f(0.0), vec3f(1.0));
   }
+//#akhir
 
+//#bila ORANG
   if (u.chroma.w > 0.5) {
     let kc = cbcr(u.chroma.rgb);
     let pc = cbcr(c);
@@ -559,7 +604,9 @@ fn blend1(b: f32, s: f32, k: i32) -> f32 {
       a *= m;
     }
   }
+//#akhir
 
+//#bila WARNA
   // Warna
   let wide = max(u.tone2.y, max(u.extra.x, abs(u.tone1.y)));
   if (wide > 0.0) {
@@ -571,7 +618,9 @@ fn blend1(b: f32, s: f32, k: i32) -> f32 {
     let tame = smoothstep(0.55, 1.0, n) * (0.28 * hdr + 0.12 * u.tone1.y);
     c *= (1.0 + lift) * (1.0 - tame);
     var fine = (l - n) * (0.75 * hdr + 0.3 * u.tone1.y);
+//#bila ORANG
     if (u.extra.x > 0.0 && u.info.y > 0.5) { let e = l - n; fine += e / (1.0 + 7.0 * abs(e)) * 1.1 * u.extra.x * person(p); }
+//#akhir
     c = max(c + fine, vec3f(0.0));
     c = max(mix(vec3f(luma(c)), c, 1.0 + 0.16 * hdr), vec3f(0.0));
   }
@@ -626,16 +675,25 @@ fn blend1(b: f32, s: f32, k: i32) -> f32 {
     let k = smoothstep(0.25, 0.75, length(v.uv - 0.5));
     if (u.c2.w > 0.0) { c *= 1.0 - u.c2.w * k; } else { c += (1.0 - c) * -u.c2.w * k; }
   }
+//#akhir
+//#tanpa WARNA
+  c = clamp(c, vec3f(0.0), vec3f(1.0));
+//#akhir
+//#bila FX
   if (u.fx[0].x > 0.0) {
     let r = stylize(c, a, v.uv, foot);
     c = r.rgb;
     a = r.a;
   }
+//#akhir
+//#bila ORANG
   if (edge > 0.0) {
     c = (c * a + u.outline.rgb * edge) / max(a + edge, 0.0001);
     a = min(a + edge, 1.0);
   }
+//#akhir
 
+//#bila BENTUK
   // Masker, di ruang klip dengan rasio yang benar
   let shape = i32(u.mask2.w);
   if (shape > 0) {
@@ -702,11 +760,14 @@ fn blend1(b: f32, s: f32, k: i32) -> f32 {
     a *= smoothstep(-0.008, 0.008, d);
     if (k <= 0.0) { a = 0.0; }
   }
+//#akhir
   a *= u.c3.w;
+//#bila BENTUK
   let bm = i32(u.ext.x);
   if (bm > 0) {
     let b = textureSampleLevel(back, samp, v.canvas, 0.0).rgb;
     c = vec3f(blend1(b.r, c.r, bm), blend1(b.g, c.g, bm), blend1(b.b, c.b, bm));
   }
+//#akhir
   return vec4f(c * a, a);
 }

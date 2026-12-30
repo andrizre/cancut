@@ -63,11 +63,18 @@ fn fungsi(b: &[u8]) -> Option<&str> {
 pub fn ringkas(jejak: &[u8]) -> Option<String> {
     let mut tid = 0;
     let mut sinyal = None;
+    let mut habis = false;
     let mut utas: Vec<(u64, &[u8])> = vec![];
     for f in Pesan(jejak) {
         match f.nomor {
             6 => tid = f.angka,
-            10 => sinyal = Pesan(f.isi).find(|s| s.nomor == 2).and_then(|s| fungsi(s.isi)),
+            10 => {
+                // Nama sinyal, lalu nama kodenya, mis. SIGSEGV SEGV_ACCERR.
+                let nama = |n| Pesan(f.isi).find(|s| s.nomor == n).and_then(|s| fungsi(s.isi));
+                sinyal = nama(2).map(|s| nama(4).map_or(s.into(), |k| format!("{s} {k}")));
+            }
+            // Dugaan sebab dari Android. Kalimatnya sendiri tidak disalin.
+            15 => habis |= Pesan(f.isi).any(|s| s.nomor == 1 && String::from_utf8_lossy(s.isi).contains("stack overflow")),
             16 => {
                 // Peta nomor utas ke utasnya.
                 let mut id = 0;
@@ -107,7 +114,10 @@ pub fn ringkas(jejak: &[u8]) -> Option<String> {
             break;
         }
     }
-    (!baris.is_empty()).then(|| format!("{}: {}", sinyal.unwrap_or("sinyal tidak dikenal"), baris.join(" < ")))
+    (!baris.is_empty()).then(|| {
+        let s = sinyal.unwrap_or("sinyal tidak dikenal".into());
+        format!("{s}{}: {}", if habis { ", tumpukan memori habis" } else { "" }, baris.join(" < "))
+    })
 }
 
 #[cfg(test)]
@@ -155,6 +165,14 @@ mod tests {
     #[test]
     fn hanya_pustaka_dan_fungsi_utas_yang_crash() {
         assert_eq!(ringkas(&contoh()).unwrap(), "SIGSEGV: vulkan.mt6765.so vkCreateGraphicsPipelines < libcancut.so");
+    }
+    #[test]
+    fn kode_sinyal_dan_tumpukan_habis() {
+        let mut j = contoh();
+        j.extend(isi(10, &[nilai(1, 11), isi(2, b"SIGSEGV"), nilai(3, 2), isi(4, b"SEGV_ACCERR")].concat()));
+        j.extend(isi(15, &isi(1, b"stack pointer is close to top of stack; likely stack overflow. rahasia")));
+        let r = ringkas(&j).unwrap();
+        assert!(r.starts_with("SIGSEGV SEGV_ACCERR, tumpukan memori habis: ") && !r.contains("rahasia"), "{r}");
     }
     #[test]
     fn jejak_rusak_tidak_membuat_panik() {

@@ -159,6 +159,12 @@ pub fn browse(url: &str) -> Result<()> {
 pub fn news() -> Vec<News> {
     vec![]
 }
+/// Minta isi papan klip, hanya setelah pengguna menekan Tempel. Di Windows isinya datang sesaat
+/// kemudian sebagai `Event::Paste`.
+pub fn papan_klip(ctx: &eframe::egui::Context) -> Result<Option<String>> {
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::RequestPaste);
+    Ok(None)
+}
 pub fn microphone() -> bool {
     true
 }

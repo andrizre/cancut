@@ -42,6 +42,7 @@ fn cli(a: &[String]) -> anyhow::Result<()> {
             for p in cancut::llm::Provider::ALL {
                 cancut::secrets::delete(p.id())?;
             }
+            cancut::gemini::hapus_kunci()?;
             cancut::akun::Account::new().forget()?;
             println!("Semua API key dan login Google CanCut dihapus dari Windows Credential Manager");
         }
@@ -141,9 +142,10 @@ fn main() -> ExitCode {
         cancut::catatan::pasang_pelapor(&format!("\"{}\" --laporan-crash", e.display()));
     }
     if let Some(l) = grafis::buka(&store::data_dir(), env!("CARGO_PKG_VERSION"), None) {
-        tell(&match l.kini {
-            Some(j) => format!("Terakhir kali CanCut tertutup sebelum sempat tampil.\n\nKali ini CanCut hanya memakai {}.", j.label()),
-            None => "Terakhir kali CanCut tertutup sebelum sempat tampil, dan cara cadangannya juga gagal.\n\nCanCut kembali memakai cara biasa. Bila masih tertutup, perbarui driver kartu grafis.".into(),
+        tell(&match (l.fitur, l.kini) {
+            (Some(f), _) => grafis::pesan_fitur(&f),
+            (_, Some(j)) => format!("Terakhir kali CanCut tertutup sebelum sempat tampil.\n\nKali ini CanCut hanya memakai {}.", j.label()),
+            _ => "Terakhir kali CanCut tertutup sebelum sempat tampil, dan cara cadangannya juga gagal.\n\nCanCut kembali memakai cara biasa. Bila masih tertutup, perbarui driver kartu grafis.".into(),
         });
     }
     let o = cancut::ui::Options { open: a.into_iter().map(PathBuf::from).collect(), ..Default::default() };

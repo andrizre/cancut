@@ -174,6 +174,8 @@ impl App {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
                     return;
                 };
+                // Diingat supaya "Periksa proyek" dan agent bisa menjelaskannya. Dibatalkan sendiri bukan masalah.
+                self.agent_ui.galat_ekspor = o.error.clone().filter(|_| !r.progress.cancel.load(Relaxed));
                 for f in &o.done {
                     ui.label(bold(format!("{} {} siap", ic::CHECK_CIRCLE, if f.video { "Video" } else { "File" })).color(c.ok).size(16.0));
                     ui.label(&f.path);
@@ -437,6 +439,14 @@ impl App {
             let idle = self.lib.jobs.lock().unwrap().iter().all(|j| j.finished.load(Relaxed)) && !self.export.running();
             if ui.add_enabled(idle, egui::Checkbox::new(&mut proxy, "Mode proxy")).on_disabled_hover_text("Tunggu pekerjaan di latar selesai").on_hover_text("Salinan ringan dipakai saat mengedit supaya video 4K tetap lancar. Ekspor selalu memakai file asli.").changed() {
                 self.set_proxy(proxy);
+            }
+            if let Some(f) = crate::susun::mati() {
+                ui.separator();
+                ui.label(bold("Fitur yang dimatikan"));
+                ui.label(format!("CanCut pernah tertutup saat kartu grafis menyiapkan {f}, jadi fitur itu dimatikan."));
+                if ui.button("Nyalakan lagi").on_hover_text("CanCut bisa tertutup lagi. Proyek Anda tetap disimpan otomatis.").clicked() {
+                    crate::susun::nyalakan();
+                }
             }
             ui.separator();
             ui.label(bold("Subtitle otomatis"));

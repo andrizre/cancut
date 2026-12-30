@@ -3,11 +3,13 @@ use crate::media::Frame;
 use crate::model::*;
 use crate::rupa::Maps;
 use crate::scene::{Layer, Source, Wipe, fitted};
+use crate::susun::{self, Perlu, Tanda};
 use anyhow::{Result, anyhow, bail};
 use bytemuck::{Pod, Zeroable};
 use eframe::wgpu::{self, util::DeviceExt};
-use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -23,7 +25,12 @@ static JALUR: OnceLock<wgpu::Backends> = OnceLock::new();
 /// Pengaturan wgpu tanpa jendela, di jalur yang sudah dipilih. Sebelum ada pilihan: semua jalur.
 fn tanpa_jendela(jalur: Option<wgpu::Backends>) -> wgpu::InstanceDescriptor {
     let d = wgpu::InstanceDescriptor::new_without_display_handle();
-    wgpu::InstanceDescriptor { backends: jalur.unwrap_or(d.backends), ..d }
+    wgpu::InstanceDescriptor { backends: jalur.unwrap_or(d.backends), flags: tanpa_komputasi(d.flags), ..d }
+}
+/// wgpu menyusun beberapa shader komputasi sendiri saat GPU dibuka, untuk memeriksa perintah gambar tak langsung.
+/// CanCut tidak memakai perintah itu, jadi compiler driver tidak perlu dibebani.
+fn tanpa_komputasi(f: wgpu::InstanceFlags) -> wgpu::InstanceFlags {
+    f.difference(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
 }
 /// Jalur jendela, dan tandai pembukaannya sudah dimulai. None = pilihan wgpu sendiri.
 fn jalur() -> Option<wgpu::Backends> {
@@ -57,11 +64,57 @@ pub fn fit_window(o: &mut eframe::NativeOptions) {
             s.instance_descriptor.backends = b;
             let _ = JALUR.set(b);
         }
+        s.instance_descriptor.flags = tanpa_komputasi(s.instance_descriptor.flags);
         s.device_descriptor = Arc::new(|a| {
             let i = a.get_info();
+            susun::mulai_awal(i.backend);
             crate::grafis::gpu(&format!("{} ({:?}, {} {})", i.name, i.backend, i.driver, i.driver_info));
             wgpu::DeviceDescriptor { label: Some("cancut"), required_limits: limits(i.backend, &a.limits()), ..Default::default() }
         });
+    }
+}
+
+/// GPU tanpa jendela yang tetap terbuka selama CanCut terbuka. Driver NVIDIA pernah macet saat pustakanya dilepas
+/// di satu utas sementara utas lain sedang keluar, jadi GPU ini tidak ditutup setelah setiap ekspor atau sampul.
+struct Bersama {
+    jalur: Option<wgpu::Backends>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    hilang: Arc<AtomicBool>,
+    pemakai: Arc<()>,
+    /// Menahan pustaka driver tetap termuat.
+    _instance: wgpu::Instance,
+}
+impl Bersama {
+    fn buka(jalur: Option<wgpu::Backends>) -> Result<Bersama> {
+        let instance = wgpu::Instance::new(tanpa_jendela(jalur));
+        let ask = |fallback| {
+            let o = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: fallback, ..Default::default() };
+            pollster::block_on(instance.request_adapter(&o))
+        };
+        let a = ask(false).or_else(|_| ask(true)).map_err(|e| anyhow!("Tidak ada GPU yang bisa dipakai: {e}"))?;
+        let (device, queue) = pollster::block_on(a.request_device(&wgpu::DeviceDescriptor { required_limits: a.limits(), ..Default::default() }))?;
+        let hilang = Arc::new(AtomicBool::new(false));
+        crate::grafis::awasi(&device, hilang.clone());
+        Ok(Bersama { jalur, device, queue, hilang, pemakai: Default::default(), _instance: instance })
+    }
+    /// OpenGL hanya punya satu konteks, jadi satu GPU hanya untuk satu pemakai pada satu waktu.
+    fn bebas(&self) -> bool {
+        self.device.adapter_info().backend != wgpu::Backend::Gl || Arc::strong_count(&self.pemakai) == 1
+    }
+}
+static BERSAMA: Mutex<Vec<Bersama>> = Mutex::new(vec![]);
+/// Satu pemakai GPU bersama. Harus dilepas paling akhir: memori GPU baru kembali setelah pekerjaannya selesai diperiksa.
+struct Pinjaman {
+    device: wgpu::Device,
+    hilang: Arc<AtomicBool>,
+    _pemakai: Arc<()>,
+}
+impl Drop for Pinjaman {
+    fn drop(&mut self) {
+        if !self.hilang.load(SeqCst) {
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        }
     }
 }
 
@@ -115,10 +168,6 @@ pub struct Item {
     pub maps: Option<Arc<Maps>>,
 }
 impl Item {
-    /// Memakai efek atau bentuk usapan dari pustaka lanjutan (efek.wgsl).
-    fn heavy(&self) -> bool {
-        self.layer.fx.iter().any(|f| f.kind as u8 >= FxKind::VBlur as u8) || matches!(self.layer.wipe, Wipe::Shape(..))
-    }
     fn reads_backdrop(&self) -> bool {
         self.layer.blend != Blend::Normal || matches!(self.tex, Tex::Backdrop)
     }
@@ -162,6 +211,31 @@ impl Lut3d {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
 struct Uniform([[f32; 4]; 29]);
+impl Uniform {
+    /// Bagian shader yang dijalankan angka-angka ini. Syaratnya harus sama dengan `if` di shader.wgsl.
+    fn perlu(&self) -> Perlu {
+        let v = &self.0;
+        let isi = |i: usize| v[i].iter().any(|x| *x != 0.0);
+        let mut p = Perlu::DASAR;
+        for f in v[15..20].iter().filter(|f| f[0] > 0.0) {
+            p.efek(f[0] as u32);
+        }
+        let otot = v[28][0] > 0.0;
+        if isi(5) || isi(6) || v[7][0] != 0.0 || v[7][2] > 0.0 || isi(23) || v[24][0] > 0.0 || v[24][1] > 0.0 || v[25][2] > 0.0 || v[26][3] > 0.0 || otot {
+            p.grup |= susun::WARNA;
+        }
+        if v[7][1] > 0.0 || isi(27) || v[20][1] > 0.0 || v[8][3] > 0.5 || v[20][2] > 0.0 || otot {
+            p.grup |= susun::ORANG;
+        }
+        if v[11][3] > 0.0 || v[12][0] > 0.0 || v[20][0] > 0.0 {
+            p.grup |= susun::BENTUK;
+        }
+        if v[12][0] > 10.0 {
+            p.grup |= susun::USAP;
+        }
+        p
+    }
+}
 
 struct Slot {
     key: (u32, u32, u8),
@@ -185,15 +259,26 @@ struct Nv12Pass {
 pub struct Compositor {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Shader dasar, satu-satunya yang disusun saat CanCut dibuka.
     pipe: wgpu::RenderPipeline,
-    /// Pustaka efek lanjutan. Disiapkan di latar belakang karena jauh lebih besar.
-    full: Option<Arc<OnceLock<wgpu::RenderPipeline>>>,
-    /// Pertama kali pustaka itu dibutuhkan di OpenGL.
+    /// Shader lain, disusun saat pertama kali dipakai.
+    susunan: HashMap<Perlu, Susunan>,
+    /// Shader yang sudah pernah dipakai menggambar.
+    pernah: HashSet<Perlu>,
+    /// Compiler driver GPU ini diketahui rapuh.
+    pub rapuh: bool,
+    /// Pertama kali sebuah shader dibutuhkan di OpenGL.
     asked: Option<Instant>,
-    /// Tunggu pustaka efek sampai siap (ekspor), bukan menggambar tanpa efek dulu (pratinjau).
+    /// Tunggu shader sampai siap (ekspor), bukan menggambar tanpa efeknya dulu (pratinjau).
     pub wait: bool,
-    /// Gambar terakhir digambar tanpa efek lanjutan karena belum siap.
+    /// Pakai shader yang sudah ada saja; jangan menyusun yang baru.
+    pub hemat: bool,
+    /// Sedang menggambar kartu contoh, yang boleh menunggu giliran.
+    pub kartu: bool,
+    /// Gambar terakhir digambar tanpa sebagian fiturnya karena shadernya belum siap.
     pub pending: bool,
+    /// Fitur yang dilewati karena sedang dimatikan (lihat `susun`). Dikosongkan oleh pemakainya.
+    pub off: Perlu,
     pub layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     dummy: wgpu::TextureView,
@@ -211,7 +296,12 @@ pub struct Compositor {
     scratch: Option<wgpu::Texture>,
     blender: Option<Blender>,
     depth: u64,
+    /// Harus isian terakhir, supaya dilepas setelah semua tekstur di atas.
+    pinjaman: Option<Pinjaman>,
 }
+
+/// Hasil penyusunan satu shader. Kosong = masih disusun, None = ditolak driver.
+type Susunan = Arc<OnceLock<Option<wgpu::RenderPipeline>>>;
 
 /// Perata beberapa gambar menjadi satu, untuk buram gerak.
 struct Blender {
@@ -284,7 +374,9 @@ impl Compositor {
                 tex_entry(9, D2),
             ],
         });
-        let pipe = layer_pipeline(&device, &layout, concat!(include_str!("shader.wgsl"), include_str!("ringan.wgsl")));
+        let info = device.adapter_info();
+        let t = Tanda::inti(Perlu::DASAR.nama(), info.backend);
+        let pipe = susun::tunggu(t, || layer_pipeline(&device, &layout, &susun::rakit(Perlu::DASAR))).expect("shader dasar ditolak driver");
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let d = new_texture(&device, 1, 1, FORMAT, SAMPLED);
         fill(&queue, &d, &[255; 4], 1, 1, 4);
@@ -293,10 +385,15 @@ impl Compositor {
             dummy: d.create_view(&Default::default()),
             dummy3,
             pipe,
-            full: None,
+            susunan: HashMap::new(),
+            pernah: HashSet::new(),
+            rapuh: crate::grafis::rogue(&info.name),
             asked: None,
             wait: false,
+            hemat: false,
+            kartu: false,
             pending: false,
+            off: Perlu::DASAR,
             layout,
             sampler,
             slots: HashMap::new(),
@@ -310,53 +407,132 @@ impl Compositor {
             scratch: None,
             blender: None,
             depth: 0,
+            pinjaman: None,
             device,
             queue,
         }
     }
-    /// GPU tanpa jendela, untuk ekspor dan tes.
+    /// GPU tanpa jendela, untuk ekspor dan tes. GPU-nya dipakai bersama dan dibuat ulang bila hilang.
     pub fn headless() -> Result<Self> {
-        let inst = wgpu::Instance::new(tanpa_jendela(JALUR.get().copied()));
-        let ask = |fallback| {
-            let o = wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: fallback, ..Default::default() };
-            pollster::block_on(inst.request_adapter(&o))
+        Self::headless_di(JALUR.get().copied())
+    }
+    /// Seperti `headless`, di jalur tertentu.
+    pub fn headless_di(jalur: Option<wgpu::Backends>) -> Result<Self> {
+        let (device, queue, pinjaman) = {
+            // Kunci ini juga membuat GPU dibuka satu per satu.
+            let mut v = BERSAMA.lock().unwrap_or_else(|e| e.into_inner());
+            v.retain(|g| !g.hilang.load(SeqCst));
+            let i = match v.iter().position(|g| g.jalur == jalur && g.bebas()) {
+                Some(i) => i,
+                None => {
+                    v.push(Bersama::buka(jalur)?);
+                    v.len() - 1
+                }
+            };
+            let g = &v[i];
+            (g.device.clone(), g.queue.clone(), Pinjaman { device: g.device.clone(), hilang: g.hilang.clone(), _pemakai: g.pemakai.clone() })
         };
-        let a = ask(false).or_else(|_| ask(true)).map_err(|e| anyhow!("Tidak ada GPU yang bisa dipakai: {e}"))?;
-        let (d, q) = pollster::block_on(a.request_device(&wgpu::DeviceDescriptor { required_limits: a.limits(), ..Default::default() }))?;
-        let mut c = Self::new(d, q);
+        let mut c = Self::new(device, queue);
         c.wait = true;
+        c.pinjaman = Some(pinjaman);
         Ok(c)
     }
-    /// Tidak ada pustaka efek yang sedang ditunggu.
+    /// Penanda GPU tanpa jendela yang dipinjam. None = GPU milik pemanggil.
+    pub fn gpu(&self) -> Option<usize> {
+        self.pinjaman.as_ref().map(|p| Arc::as_ptr(&p.hilang) as usize)
+    }
+    /// Tidak ada shader yang sedang ditunggu.
     pub fn ready(&self) -> bool {
-        self.full.as_ref().map_or(self.single() && self.asked.is_none(), |f| f.get().is_some())
+        !self.asked.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) && self.susunan.values().all(|c| c.get().is_some())
     }
     /// OpenGL hanya punya satu konteks: selama satu thread menyusun shader, thread lain tertahan, dan wgpu panik bila terlalu lama.
     fn single(&self) -> bool {
         self.device.adapter_info().backend == wgpu::Backend::Gl
     }
-    /// Siapkan pustaka efek lebih awal bila bisa dikerjakan di belakang layar.
-    pub fn preload(&mut self) {
-        if !self.single() {
-            self.warm();
-        }
+    /// Compiler driver ini pernah atau diketahui crash.
+    pub fn rawan(&self) -> bool {
+        self.rapuh || susun::rapuh()
     }
-    /// Mulai siapkan pustaka efek lanjutan tanpa menahan yang lain. Di OpenGL langsung diselesaikan di sini.
-    pub fn warm(&mut self) -> &Arc<OnceLock<wgpu::RenderPipeline>> {
-        let single = self.single();
-        self.full.get_or_insert_with(|| {
-            let cell = Arc::new(OnceLock::new());
-            let (c, d, l) = (cell.clone(), self.device.clone(), self.layout.clone());
-            let make = move || {
-                c.get_or_init(|| layer_pipeline(&d, &l, concat!(include_str!("shader.wgsl"), include_str!("efek.wgsl"))));
-            };
-            if single {
-                make();
-            } else {
-                std::thread::spawn(make);
+    /// Susun shader persis sebesar yang dibutuhkan: di driver yang rapuh, dan di DirectX 12 karena
+    /// compiler di sana menolak pustaka efek utuh setelah beberapa menit.
+    pub fn rinci(&self) -> bool {
+        self.rawan() || self.device.adapter_info().backend == wgpu::Backend::Dx12
+    }
+    /// Banyaknya shader yang pernah diminta, di luar shader dasar.
+    pub fn tersusun(&self) -> usize {
+        self.susunan.len()
+    }
+    /// Banyaknya shader yang sedang disusun.
+    pub fn antrean(&self) -> usize {
+        self.susunan.values().filter(|c| c.get().is_none()).count()
+    }
+    /// Shader yang disusun untuk kebutuhan `p`. GPU biasa cukup dengan dua shader besar yang dipakai bersama.
+    fn tingkat(&self, p: Perlu) -> Perlu {
+        let besar = if Perlu::RINGAN.memuat(p) { Perlu::RINGAN } else { Perlu::LENGKAP };
+        let ditolak = self.susunan.get(&besar).is_some_and(|c| matches!(c.get(), Some(None)));
+        if self.rinci() || ditolak { p } else { besar }
+    }
+    /// Mulai susun shader untuk kebutuhan `p` tanpa menahan yang lain. Di OpenGL langsung diselesaikan di sini.
+    pub fn warm(&mut self, p: Perlu) -> Susunan {
+        let v = self.tingkat(p);
+        if let Some(c) = self.susunan.get(&v) {
+            return c.clone();
+        }
+        let cell = Susunan::default();
+        self.susunan.insert(v, cell.clone());
+        let t = Tanda::fitur(v.nama(), p, self.device.adapter_info().backend);
+        let (c, d, l) = (cell.clone(), self.device.clone(), self.layout.clone());
+        let make = move || layer_pipeline(&d, &l, &susun::rakit(v));
+        if self.single() {
+            let _ = c.set(susun::tunggu(t, make));
+        } else {
+            susun::latar(t, make, move |r| {
+                let _ = c.set(r);
+            });
+        }
+        cell
+    }
+    /// Shader untuk kebutuhan `p`. Selama belum siap, dipakai yang paling mendekati.
+    fn pilih(&mut self, mut p: Perlu) -> (wgpu::RenderPipeline, Perlu) {
+        loop {
+            let (boleh, mati) = susun::saring(p);
+            self.off = self.off | mati;
+            p = boleh;
+            let siap = || self.susunan.iter().filter_map(|(k, c)| Some((*k, c.get()?.as_ref()?)));
+            if p.kosong() {
+                return (self.pipe.clone(), p);
             }
-            cell
-        })
+            if let Some((k, c)) = siap().filter(|(k, _)| k.memuat(p)).min_by_key(|(k, _)| k.besar()) {
+                return (c.clone(), k);
+            }
+            let dekat = siap().max_by_key(|(k, _)| (*k & p).besar()).map_or((self.pipe.clone(), Perlu::DASAR), |(k, c)| (c.clone(), k));
+            if self.hemat {
+                return dekat;
+            }
+            let v = self.tingkat(p);
+            // Tiap kartu punya shader sendiri: disusun satu per satu supaya komputer tidak terbebani.
+            if self.kartu && self.rinci() && !self.susunan.contains_key(&v) && self.antrean() > 0 {
+                self.pending = true;
+                return dekat;
+            }
+            // Di OpenGL penyusunannya membekukan layar, jadi tulisan "Menyiapkan efek" harus sempat tampil dulu.
+            if !self.wait && self.single() && !self.susunan.contains_key(&v) && self.asked.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(150) {
+                self.pending = true;
+                return dekat;
+            }
+            self.asked = None;
+            let c = self.warm(p);
+            let ditolak = if self.wait { c.wait().is_none() } else { matches!(c.get(), Some(None)) };
+            if !ditolak && c.get().is_none() {
+                self.pending = true;
+                return dekat;
+            }
+            // Yang besar ditolak: coba yang persis. Yang persis pun ditolak: matikan fiturnya.
+            if ditolak && v == p && !susun::tolak(p) {
+                self.off = self.off | p;
+                return dekat;
+            }
+        }
     }
 
     pub fn target(&self, w: u32, h: u32) -> wgpu::Texture {
@@ -381,7 +557,7 @@ impl Compositor {
     /// Gambar isi satu klip gabungan, atau rata-rata beberapa saat, ke tekstur miliknya.
     fn combine(&mut self, key: (u64, u32), g: &Group) {
         use wgpu::TextureUsages as U;
-        let mean = g.passes.len() > 1;
+        let mean = g.passes.len() > 1 && self.perata();
         let format = if mean { SOFT } else { FORMAT };
         let fits = |t: &wgpu::Texture| (t.width(), t.height(), t.format()) == (g.w, g.h, format);
         if !self.groups.get(&key).is_some_and(|t| fits(&t.0)) {
@@ -394,7 +570,8 @@ impl Compositor {
         let out = e.0.clone();
         self.depth += 1;
         if !mean {
-            if let Some(v) = g.passes.first() {
+            // Tanpa perata, buram gerak menjadi saat di tengahnya saja.
+            if let Some(v) = g.passes.get(g.passes.len() / 2) {
                 self.paint(v, wgpu::Color::TRANSPARENT, &out);
             }
             self.depth -= 1;
@@ -405,13 +582,7 @@ impl Compositor {
             None => self.target(g.w, g.h),
         };
         let d = self.device.clone();
-        let b = self.blender.get_or_insert_with(|| {
-            let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[tex_entry(0, wgpu::TextureViewDimension::D2)] });
-            let m = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rata"), source: wgpu::ShaderSource::Wgsl(include_str!("rata.wgsl").into()) });
-            let one = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Constant, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
-            let pipe = pipeline(&d, &layout, &m, "fs", SOFT, wgpu::PrimitiveTopology::TriangleList, Some(wgpu::BlendState { color: one, alpha: one }));
-            Blender { pipe, layout }
-        });
+        let b = self.blender.as_ref().unwrap();
         let (pipe, bind) = (
             b.pipe.clone(),
             d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &b.layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tmp.create_view(&Default::default())) }] }),
@@ -433,18 +604,32 @@ impl Compositor {
         self.scratch = Some(tmp);
         self.depth -= 1;
     }
+    /// Siapkan perata gambar untuk buram gerak. Salah bila fitur itu dimatikan.
+    fn perata(&mut self) -> bool {
+        let p = Perlu { grup: susun::GERAK, jenis: 0 };
+        if !susun::saring(p).1.kosong() {
+            self.off = self.off | p;
+            return false;
+        }
+        if self.blender.is_none() {
+            let d = &self.device;
+            let t = Tanda::fitur("buram gerak", p, d.adapter_info().backend);
+            self.blender = susun::tunggu(t, || {
+                let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[tex_entry(0, wgpu::TextureViewDimension::D2)] });
+                let m = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rata"), source: wgpu::ShaderSource::Wgsl(include_str!("rata.wgsl").into()) });
+                let one = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Constant, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+                let pipe = pipeline(d, &layout, &m, "fs", SOFT, wgpu::PrimitiveTopology::TriangleList, Some(wgpu::BlendState { color: one, alpha: one }));
+                Blender { pipe, layout }
+            });
+            if self.blender.is_none() {
+                susun::tolak(p);
+                self.off = self.off | p;
+            }
+        }
+        self.blender.is_some()
+    }
     fn paint(&mut self, items: &[Item], bg: wgpu::Color, target: &wgpu::Texture) {
         use wgpu::TextureUsages as U;
-        let full = items.iter().any(Item::heavy).then(|| {
-            // Di OpenGL penyusunannya membekukan layar, jadi tulisan "Menyiapkan efek" harus sempat tampil dulu.
-            if !self.wait && self.single() && self.full.is_none() && self.asked.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(150) {
-                return None;
-            }
-            let (wait, f) = (self.wait, self.warm().clone());
-            if wait { Some(f.wait().clone()) } else { f.get().cloned() }
-        });
-        self.pending |= matches!(full, Some(None));
-        let full = full.flatten();
         let (w, h) = (target.width(), target.height());
         let view = target.create_view(&Default::default());
         let max = self.device.limits().max_texture_dimension_2d;
@@ -458,7 +643,7 @@ impl Compositor {
             self.small = Some(new_texture(&self.device, sw, sh, FORMAT, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING));
             self.helpers += 1;
         }
-        // Urutan gambar: kunci slot, perlu salinan latar, lapisan kecil untuk latar buram, dan memakai pustaka lanjutan.
+        // Urutan gambar: kunci slot, perlu salinan latar, lapisan kecil untuk latar buram, dan shadernya.
         let depth = self.depth << 56;
         let mut n: HashMap<u64, u32> = HashMap::new();
         for it in items {
@@ -469,7 +654,7 @@ impl Compositor {
             }
             *k += 1;
         }
-        let mut order: Vec<((u64, u32), bool, bool, bool)> = vec![];
+        let mut order: Vec<((u64, u32), bool, bool, (wgpu::RenderPipeline, Perlu))> = vec![];
         let mut seen: HashMap<u64, u32> = HashMap::new();
         for it in items {
             let mut key = || {
@@ -483,29 +668,36 @@ impl Compositor {
             }
             let k = key();
             if it.layer.ghost > 0.0 {
-                self.prepare(k, it, sw, sh);
-                order.push((k, false, true, it.heavy()));
+                let p = self.prepare(k, it, sw, sh);
+                order.push((k, false, true, self.pilih(p)));
                 let mut l = it.layer.clone();
                 l.source = Source::Adjust;
                 l.fx = vec![Fx { kind: FxKind::Blur, amount: 0.35 + 0.65 * l.ghost, speed: 0.0 }];
                 (l.color, l.lut, l.filter, l.grade, l.stab, l.crop, l.flip_h, l.flip_v, l.scale) = (ColorAdj::default(), None, None, None, None, Crop::default(), false, false, 1.0);
                 let k = key();
-                self.prepare(k, &Item { layer: l, tex: Tex::Small, matte: None, lut: None, maps: None }, w, h);
-                order.push((k, false, false, false));
+                let p = self.prepare(k, &Item { layer: l, tex: Tex::Small, matte: None, lut: None, maps: None }, w, h);
+                order.push((k, false, false, self.pilih(p)));
                 continue;
             }
-            self.prepare(k, it, w, h);
-            order.push((k, it.reads_backdrop(), false, it.heavy()));
+            let p = self.prepare(k, it, w, h);
+            order.push((k, it.reads_backdrop(), false, self.pilih(p)));
+        }
+        // Sebagian driver baru benar-benar menyusun shadernya saat dipakai menggambar.
+        let mut pertama = vec![];
+        for (_, _, _, (_, p)) in &order {
+            if self.pernah.insert(*p) {
+                pertama.push(susun::mulai(Tanda::fitur(format!("gambar pertama {}", p.nama()), *p, self.device.adapter_info().backend)));
+            }
         }
         let mut enc = self.device.create_command_encoder(&Default::default());
-        let draw = |pass: &mut wgpu::RenderPass, k: &(u64, u32), heavy: bool| {
-            pass.set_pipeline(full.as_ref().filter(|_| heavy).unwrap_or(&self.pipe));
+        let draw = |pass: &mut wgpu::RenderPass, k: &(u64, u32), pipe: &wgpu::RenderPipeline| {
+            pass.set_pipeline(pipe);
             pass.set_bind_group(0, &self.slots[k].bind.as_ref().unwrap().1, &[]);
             pass.draw(0..4, 0..1);
         };
-        for (k, _, _, heavy) in order.iter().filter(|o| o.2) {
+        for (k, _, _, s) in order.iter().filter(|o| o.2) {
             let v = self.small.as_ref().unwrap().create_view(&Default::default());
-            draw(&mut begin(&mut enc, &v, Some(wgpu::Color::BLACK)), k, *heavy);
+            draw(&mut begin(&mut enc, &v, Some(wgpu::Color::BLACK)), k, &s.0);
         }
         let mut clear = Some(bg);
         let main: Vec<_> = order.iter().filter(|o| !o.2).collect();
@@ -516,7 +708,7 @@ impl Compositor {
             {
                 let mut pass = begin(&mut enc, &view, clear.take());
                 while i < main.len() && (fresh || !main[i].1) {
-                    draw(&mut pass, &main[i].0, main[i].3);
+                    draw(&mut pass, &main[i].0, &main[i].3.0);
                     fresh = false;
                     i += 1;
                 }
@@ -528,13 +720,14 @@ impl Compositor {
             fresh = true;
         }
         self.queue.submit([enc.finish()]);
+        pertama.into_iter().for_each(susun::selesai);
         let c = self.clock;
         self.slots.retain(|_, s| s.used + 90 > c);
         self.luts.retain(|_, s| s.1 + 600 > c);
         self.groups.retain(|_, s| s.1 + 90 > c);
     }
 
-    fn prepare(&mut self, key: (u64, u32), it: &Item, cw: u32, ch: u32) {
+    fn prepare(&mut self, key: (u64, u32), it: &Item, cw: u32, ch: u32) -> Perlu {
         use wgpu::TextureFormat as F;
         let (d, q) = (&self.device, &self.queue);
         let (w, h) = it.tex.size();
@@ -639,6 +832,7 @@ impl Compositor {
         }
         let un = uniform(it, cw, ch, nv, matte.is_some(), lut.map_or(2, |l| l.size));
         q.write_buffer(&s.ubo, 0, bytemuck::bytes_of(&un));
+        un.perlu()
     }
 
     /// Ubah gambar RGBA menjadi bidang Y dan UV lalu salin ke `buf`.
@@ -646,10 +840,14 @@ impl Compositor {
         let d = &self.device;
         let (w, h) = (src.width(), src.height());
         let p = self.nv12.get_or_insert_with(|| {
-            let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[tex_entry(0, wgpu::TextureViewDimension::D2), samp_entry(1)] });
-            let m = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("nv12"), source: wgpu::ShaderSource::Wgsl(include_str!("nv12.wgsl").into()) });
-            let t = wgpu::PrimitiveTopology::TriangleList;
-            Nv12Pass { y: pipeline(d, &layout, &m, "luma", wgpu::TextureFormat::R8Unorm, t, None), uv: pipeline(d, &layout, &m, "chroma", wgpu::TextureFormat::Rg8Unorm, t, None), layout }
+            let t = Tanda::inti("pengubah warna ekspor", d.adapter_info().backend);
+            susun::tunggu(t, || {
+                let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[tex_entry(0, wgpu::TextureViewDimension::D2), samp_entry(1)] });
+                let m = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("nv12"), source: wgpu::ShaderSource::Wgsl(include_str!("nv12.wgsl").into()) });
+                let t = wgpu::PrimitiveTopology::TriangleList;
+                Nv12Pass { y: pipeline(d, &layout, &m, "luma", wgpu::TextureFormat::R8Unorm, t, None), uv: pipeline(d, &layout, &m, "chroma", wgpu::TextureFormat::Rg8Unorm, t, None), layout }
+            })
+            .expect("shader ekspor ditolak driver")
         });
         let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
