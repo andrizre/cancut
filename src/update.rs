@@ -246,28 +246,31 @@ pub fn linux_tag_newer(latest: &str, current: &str) -> bool {
         _ => false,
     }
 }
-/// Alamat API rilis terbaru GitHub dari alamat proyek github.com/pemilik/repo.
-pub fn github_latest_api(address: &str) -> Option<String> {
+/// Alamat rilis terbaru GitHub dari alamat proyek github.com/pemilik/repo.
+/// GitHub mengalihkannya (302) ke .../releases/tag/<tag>.
+pub fn github_latest_url(address: &str) -> Option<String> {
     let a = address.trim().trim_end_matches('/');
     let rest = a.strip_prefix("https://github.com/")?;
     let parts: Vec<&str> = rest.split('/').collect();
     (parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))))
-        .then(|| format!("https://api.github.com/repos/{}/{}/releases/latest", parts[0], parts[1]))
+        .then(|| format!("https://github.com/{}/{}/releases/latest", parts[0], parts[1]))
 }
-/// Cek rilis Linux terbaru di fork. Hanya pemberitahuan: tidak mengunduh dan
-/// tidak memasang apa pun; pengguna mengambil paketnya sendiri dari halaman rilis.
+/// Tag dari alamat tujuan pengalihan rilis terbaru.
+pub fn tag_from_release_url(url: &str) -> Option<String> {
+    let tag = url.trim().trim_end_matches('/').rsplit("/releases/tag/").next()?;
+    (tag != url && parse_linux_tag(tag).is_some()).then(|| tag.to_string())
+}
+/// Cek rilis Linux terbaru di fork lewat pengalihan releases/latest (tanpa
+/// API GitHub, jadi tidak kena batas rate-limit per IP). Hanya
+/// pemberitahuan: tidak mengunduh dan tidak memasang apa pun; pengguna
+/// mengambil paketnya sendiri dari halaman rilis.
 pub fn check_linux_release(address: &str) -> Result<Option<(String, String)>> {
-    let api = github_latest_api(address).ok_or_else(|| anyhow::anyhow!("Alamat pembaruan Linux harus berupa https://github.com/PEMILIK/REPO"))?;
-    let agent: ureq::Agent = ureq::Agent::config_builder().user_agent(format!("CanCut/{VERSION}")).https_only(true).timeout_global(Some(Duration::from_secs(30))).build().into();
-    let mut body = String::new();
-    agent.get(&api).header("Accept", "application/vnd.github+json").call()
-        .map_err(|e| anyhow::anyhow!("Halaman rilis tidak bisa dibuka: {e}"))?
-        .into_body().into_reader().take(256 << 10).read_to_string(&mut body).context("Jawaban GitHub tidak terbaca")?;
-    let v: serde_json::Value = serde_json::from_str(&body).context("Jawaban GitHub tidak bisa dibaca")?;
-    let tag = v["tag_name"].as_str().unwrap_or_default().to_string();
-    let url = v["html_url"].as_str().unwrap_or_default().to_string();
-    ensure!(parse_linux_tag(&tag).is_some() && url.starts_with("https://github.com/"), "Rilis terbaru tidak dikenali");
-    Ok(linux_tag_newer(&tag, LINUX_TAG).then_some((tag, url)))
+    let latest = github_latest_url(address).ok_or_else(|| anyhow::anyhow!("Alamat pembaruan Linux harus berupa https://github.com/PEMILIK/REPO"))?;
+    let agent: ureq::Agent = ureq::Agent::config_builder().user_agent(format!("CanCut/{VERSION}")).https_only(true).max_redirects(0).http_status_as_error(false).timeout_global(Some(Duration::from_secs(30))).build().into();
+    let r = agent.get(&latest).call().map_err(|e| anyhow::anyhow!("Halaman rilis tidak bisa dibuka: {e}"))?;
+    let location = r.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let tag = tag_from_release_url(&location).ok_or_else(|| anyhow::anyhow!("Rilis terbaru tidak dikenali"))?;
+    Ok(linux_tag_newer(&tag, LINUX_TAG).then_some((tag, location)))
 }
 
 #[cfg(test)]
@@ -293,7 +296,9 @@ mod tests {
         assert_eq!(parse_linux_tag("bukan-versi"), None);
         assert!(linux_tag_newer("v0.5.3-linux3", LINUX_TAG) && linux_tag_newer("v0.5.4-linux1", LINUX_TAG));
         assert!(!linux_tag_newer(LINUX_TAG, LINUX_TAG) && !linux_tag_newer("v0.5.3-linux1", LINUX_TAG));
-        assert_eq!(github_latest_api("https://github.com/andrizre/cancut").as_deref(), Some("https://api.github.com/repos/andrizre/cancut/releases/latest"));
-        assert!(github_latest_api("https://example.com/a/b").is_none() && github_latest_api("https://github.com/a").is_none());
+        assert_eq!(github_latest_url("https://github.com/andrizre/cancut").as_deref(), Some("https://github.com/andrizre/cancut/releases/latest"));
+        assert!(github_latest_url("https://example.com/a/b").is_none() && github_latest_url("https://github.com/a").is_none());
+        assert_eq!(tag_from_release_url("https://github.com/andrizre/cancut/releases/tag/v0.5.3-linux2").as_deref(), Some("v0.5.3-linux2"));
+        assert!(tag_from_release_url("https://github.com/andrizre/cancut/releases").is_none());
     }
 }
