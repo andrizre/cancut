@@ -132,6 +132,7 @@ const MEDIA: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v", "ts", "mts",
 
 const CONVERT: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v", "ts", "mts", "wmv", "flv", "3gp", "gif", "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "wma"];
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) enum Msg {
     Media(u64, Result<Media, String>),
     Relink(u64, Result<Media, String>),

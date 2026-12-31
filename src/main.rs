@@ -43,7 +43,10 @@ fn cli(a: &[String]) -> anyhow::Result<()> {
                 cancut::secrets::delete(p.id())?;
             }
             cancut::akun::Account::new().forget()?;
+            #[cfg(windows)]
             println!("Semua API key dan login Google CanCut dihapus dari Windows Credential Manager");
+            #[cfg(not(windows))]
+            println!("Semua API key dan login Google CanCut dihapus dari komputer ini");
         }
         "ekspor" => {
             let (Some(p), Some(o)) = (a.get(1), a.get(2)) else { anyhow::bail!("Sebutkan file proyek dan file hasil") };

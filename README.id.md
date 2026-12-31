@@ -59,10 +59,13 @@ Ganti filter sambil videonya jalan. Pratinjau dan hasil ekspor digambar oleh mes
 |---|---|---|
 | 🪟 Windows | [Installer `.exe`](https://github.com/thumanggors/cancut/releases/latest) | Windows 64-bit |
 | 🤖 Android | [`.apk`](https://github.com/thumanggors/cancut/releases/latest) | Android 10 ke atas, arm64 |
+| 🐧 Linux (fork) | [`.deb` / `.rpm` / `.pkg.tar.zst` / `.tar.gz`](https://github.com/andrizre/cancut/releases) | Linux x86_64, glibc 2.39+, FFmpeg di PATH |
 
 1. Pasang, lalu buka CanCut.
 2. Tekan **Buat proyek** (di HP: **Video baru**), lalu masukkan video.
 3. Potong di timeline, lalu tekan **Ekspor**.
+
+**Linux:** paket di atas dibuat di fork [andrizre/cancut](https://github.com/andrizre/cancut) berdasarkan [PR #23](https://github.com/thumanggors/cancut/pull/23) oleh ZhestyRin, bukan rilis resmi. Cara pasang/copot dan batasannya ada di [docs/LINUX.md](docs/LINUX.md).
 
 **Tidak bisa dibuka?** [Buat laporan](https://github.com/thumanggors/cancut/issues) dengan tipe perangkat dan versi Windows atau Android Anda, atau tanya di [Discord](https://discord.gg/YfVKhVfu3c).
 
@@ -78,7 +81,7 @@ Ganti filter sambil videonya jalan. Pratinjau dan hasil ekspor digambar oleh mes
 | 🤖 **Agent AI** | Tulis ide videonya, lalu AI pilihan Anda menyusun potongan awal |
 | 📤 **Ekspor** | 480p sampai 8K, MP4 atau MOV, H.264 atau HEVC |
 
-**Yang belum ada:** versi resmi macOS, Linux, dan iOS (usulan untuk [macOS](https://github.com/thumanggors/cancut/pull/6) dan [Linux](https://github.com/thumanggors/cancut/pull/23) sudah masuk), tampilan dalam bahasa lain, login Google dan sinkronisasi cloud di rilis resmi, kerja tim, serta pembuatan gambar atau video dengan AI.
+**Yang belum ada:** versi resmi macOS, Linux, dan iOS (usulan untuk [macOS](https://github.com/thumanggors/cancut/pull/6) dan [Linux](https://github.com/thumanggors/cancut/pull/23) sudah masuk; Linux sementara tersedia sebagai paket fork di atas), tampilan dalam bahasa lain, login Google dan sinkronisasi cloud di rilis resmi, kerja tim, serta pembuatan gambar atau video dengan AI.
 
 ## 🧵 Cara kerja
 

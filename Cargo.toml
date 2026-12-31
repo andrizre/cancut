@@ -1,6 +1,6 @@
 [package]
 name = "cancut"
-version = "0.5.0"
+version = "0.5.3"
 edition = "2024"
 description = "CanCut - editor video desktop"
 license = "GPL-3.0-only"
@@ -49,6 +49,8 @@ winit = "0.30"
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["x11", "wayland"] }
 libc = "0.2"
+# Dialog pilih/simpan file lewat portal XDG (backend bawaan rfd di Linux).
+rfd = "0.18"
 
 [build-dependencies]
 winresource = "0.1"

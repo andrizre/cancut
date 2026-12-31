@@ -1,18 +1,25 @@
 //! Pembaruan otomatis di layar: cek dan unduh di latar, lalu tawarkan pemasangan.
 //! CanCut Windows dan HP memperbarui dirinya masing-masing dari alamat yang sama.
 use super::theme::{bold, fit, modal, pal};
-use super::{App, Msg};
+use super::App;
+#[cfg(not(target_os = "linux"))]
+use super::Msg;
 use crate::sistem::PONSEL;
-use crate::update::{self, Device, Release, Updater, VERSION};
+use crate::update::{self, Release, VERSION};
+#[cfg(not(target_os = "linux"))]
+use crate::update::{Device, Updater};
 use eframe::egui::{self, RichText};
 use egui_phosphor::regular as ic;
 use std::path::PathBuf;
+#[cfg(not(target_os = "linux"))]
 use std::sync::atomic::Ordering::Release as Done;
 use std::time::{Duration, Instant};
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 const EVERY: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Clone)]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) enum Stage {
     Idle,
     Checking,
@@ -21,6 +28,7 @@ pub(crate) enum Stage {
     Latest,
     Failed(String),
 }
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) struct Updates {
     pub stage: Stage,
     pub open: bool,
@@ -40,11 +48,27 @@ impl App {
     }
     /// Dipanggil tiap frame; bekerja hanya saat waktunya tiba dan ada tempat untuk bertanya.
     pub(crate) fn auto_update(&mut self) {
+        // Di Linux belum ada daftar pembaruan bertanda tangan; jangan sampai
+        // mengunduh installer Windows dari alamat bawaan upstream.
+        #[cfg(target_os = "linux")]
+        return;
+        #[cfg(not(target_os = "linux"))]
         if self.settings.auto_update && Instant::now() >= self.updates.next && !self.update_address().is_empty() {
             self.check_update();
         }
     }
     pub(crate) fn check_update(&mut self) {
+        // Belum ada daftar pembaruan Linux bertanda tangan; jangan sampai
+        // mengunduh installer Windows dari alamat bawaan upstream.
+        #[cfg(target_os = "linux")]
+        {
+            self.updates.stage = Stage::Failed("Pembaruan otomatis belum tersedia di Linux. Unduh paket terbaru dari halaman rilis fork andrizre/cancut.".into());
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.check_update_inner();
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn check_update_inner(&mut self) {
         self.updates.next = Instant::now() + EVERY;
         if matches!(self.updates.stage, Stage::Checking | Stage::Downloading(_) | Stage::Ready(..)) {
             return;

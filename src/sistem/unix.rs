@@ -123,11 +123,16 @@ pub fn font(name: &str) -> &str {
 
 // ---------- File pilihan pengguna ----------
 
-pub fn pick(_title: &str, _label: &str, _ext: &[&str], _many: bool) -> Option<Vec<PathBuf>> {
-    Some(vec![])
+pub fn pick(title: &str, label: &str, ext: &[&str], many: bool) -> Option<Vec<PathBuf>> {
+    let d = rfd::FileDialog::new().set_title(title).add_filter(label, ext).add_filter("Semua file", &["*"]);
+    Some(if many { d.pick_files() } else { d.pick_file().map(|f| vec![f]) }.unwrap_or_default())
 }
-pub fn save_as(_name: &str, _label: &str, _ext: &str, _dir: Option<&Path>) -> Option<PathBuf> {
-    None
+pub fn save_as(name: &str, label: &str, ext: &str, dir: Option<&Path>) -> Option<PathBuf> {
+    let mut d = rfd::FileDialog::new().add_filter(label, &[ext]).set_file_name(name);
+    if let Some(p) = dir {
+        d = d.set_directory(p);
+    }
+    d.save_file()
 }
 pub fn publish(p: &Path) -> Result<String> {
     Ok(p.display().to_string())
