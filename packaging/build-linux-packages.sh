@@ -15,7 +15,7 @@ cd "$root"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 version="$(grep -m1 '^version = ' Cargo.toml | sed 's/.*\"\(.*\)\".*/\1/')"
-pkgrel="${PKGREL:-1}"
+pkgrel="${PKGREL:-2}"
 arch="$(uname -m)"
 case "$arch" in
   x86_64) deb_arch=amd64 ;;
@@ -34,12 +34,28 @@ trap 'rm -rf "$stage"' EXIT
 tree="$stage/tree"
 mkdir -p "$tree/usr/bin" \
   "$tree/usr/share/applications" \
-  "$tree/usr/share/icons/hicolor/256x256/apps" \
+  "$tree/usr/share/metainfo" \
+  "$tree/usr/share/man/man1" \
   "$tree/usr/share/licenses/cancut" \
   "$tree/usr/share/doc/cancut"
+for sz in 48 64 128 256; do
+  mkdir -p "$tree/usr/share/icons/hicolor/${sz}x${sz}/apps"
+done
 install -m755 "$bin" "$tree/usr/bin/cancut"
 install -m644 packaging/linux/cancut.desktop \
   "$tree/usr/share/applications/cancut.desktop"
+install -m644 packaging/linux/cancut.metainfo.xml \
+  "$tree/usr/share/metainfo/cancut.metainfo.xml"
+install -m644 packaging/linux/cancut.1 \
+  "$tree/usr/share/man/man1/cancut.1"
+# Ikon multi-ukuran dari logo 256px (ffmpeg wajib ada untuk aplikasi ini,
+# dan juga ada di mesin build); tanpa ffmpeg cukup ukuran 256.
+for sz in 48 64 128; do
+  if command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg -v error -y -i assets/logo.png -vf "scale=$sz:$sz" \
+      "$tree/usr/share/icons/hicolor/${sz}x${sz}/apps/cancut.png"
+  fi
+done
 install -m644 assets/logo.png \
   "$tree/usr/share/icons/hicolor/256x256/apps/cancut.png"
 install -m644 LICENSE "$tree/usr/share/licenses/cancut/LICENSE"
@@ -73,7 +89,7 @@ Architecture: $deb_arch
 Maintainer: andrizre <andrizre@users.noreply.github.com>
 Installed-Size: $installed_kb
 Depends: libc6 (>= 2.39), libgcc-s1, libasound2t64 | libasound2, libxkbcommon0, libxkbcommon-x11-0, ffmpeg, xdg-desktop-portal, fonts-dejavu-core | fonts-noto-core | fonts-liberation
-Recommends: libwayland-client0, libvulkan1, libgl1, xdg-utils
+Recommends: libwayland-client0, libvulkan1, libgl1, xdg-utils, libva2, mesa-va-drivers
 Homepage: https://github.com/andrizre/cancut
 Description: $desc
  $long_desc
@@ -101,7 +117,7 @@ URL:            https://github.com/andrizre/cancut
 BuildArch:      $arch
 AutoReqProv:    no
 Requires:       glibc >= 2.39, libgcc, alsa-lib, libxkbcommon, libxkbcommon-x11, ffmpeg, xdg-desktop-portal, dejavu-sans-fonts
-Recommends:     wayland-libs, vulkan-loader, mesa-libGL, xdg-utils
+Recommends:     wayland-libs, vulkan-loader, mesa-libGL, xdg-utils, libva, mesa-va-drivers
 
 %description
 $long_desc
@@ -113,7 +129,9 @@ cp -a $tree/. %{buildroot}/
 %files
 /usr/bin/cancut
 /usr/share/applications/cancut.desktop
-/usr/share/icons/hicolor/256x256/apps/cancut.png
+/usr/share/metainfo/cancut.metainfo.xml
+/usr/share/man/man1/cancut.1*
+/usr/share/icons/hicolor/*/apps/cancut.png
 /usr/share/licenses/cancut/LICENSE
 /usr/share/doc/cancut/README-linux.md
 
@@ -159,6 +177,8 @@ optdepend = vulkan-icd-loader: renderer GPU Vulkan
 optdepend = vulkan-driver: driver Vulkan (atau mesa lavapipe)
 optdepend = libglvnd: renderer OpenGL
 optdepend = xdg-utils: membuka folder dan browser dari aplikasi
+optdepend = libva: encoder GPU VAAPI (AMD/Intel)
+optdepend = libva-driver: driver VAAPI sesuai GPU
 EOF
   python3 - "$arch_stage" <<'PY'
 import hashlib, pathlib, sys

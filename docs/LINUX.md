@@ -32,19 +32,19 @@ izin file 0600 — bukan di keyring sistem.
 Debian/Ubuntu:
 
 ```sh
-sudo apt install ./cancut_0.5.3-1_amd64.deb
+sudo apt install ./cancut_0.5.3-2_amd64.deb
 ```
 
 Fedora/RHEL:
 
 ```sh
-sudo dnf install ./cancut-0.5.3-1.x86_64.rpm
+sudo dnf install ./cancut-0.5.3-2.x86_64.rpm
 ```
 
 Arch Linux:
 
 ```sh
-sudo pacman -U cancut-0.5.3-1-x86_64.pkg.tar.zst
+sudo pacman -U cancut-0.5.3-2-x86_64.pkg.tar.zst
 ```
 
 Portabel (tanpa pasang, tetap butuh FFmpeg di PATH):
@@ -70,10 +70,27 @@ Untuk versi portabel, hapus saja folder hasil ekstraknya. Mencopot paket
 tidak menghapus data Anda; bila ingin bersih sekalian, hapus juga
 `~/.local/share/cancut` dan `~/.cache/cancut`.
 
+## Pembaruan
+
+CanCut Linux tidak memasang pembaruan sendiri. Tombol **Cek sekarang** di
+Pengaturan (dan cek otomatis berkala bila diaktifkan) hanya memeriksa rilis
+terbaru fork di GitHub dan memberi tahu bila ada paket Linux yang lebih baru;
+unduh paketnya dari halaman rilis lalu pasang seperti biasa — versi paket
+yang lebih tinggi (mis. `0.5.3-2` sesudah `0.5.3-1`) terpasang sebagai
+upgrade dan data Anda tetap utuh.
+
+## Encoder GPU
+
+Ekspor memilih encoder otomatis: NVENC (NVIDIA), lalu **VAAPI** untuk kartu
+AMD/Intel di Linux (butuh driver VAAPI, mis. `mesa-va-drivers`, dan akses ke
+`/dev/dri/renderD*`), lalu CPU. `cancut encoder` menunjukkan encoder yang
+benar-benar berfungsi di komputer Anda; pilihan manual ada di dialog ekspor
+dan `cancut ekspor --mesin vaapi`.
+
 ## Batasan yang diketahui
 
-- Pembaruan otomatis belum tersedia di Linux; unduh paket terbaru dari
-  halaman rilis fork secara manual.
+- Pembaruan tidak dipasang otomatis di Linux (hanya pemberitahuan, lihat di
+  atas).
 - Teks jadi suara (TTS) bawaan sistem belum tersedia di Linux.
 - Paket dibangun dan diuji di VM (Xvfb/rendering perangkat lunak), belum
   teruji di hardware desktop nyata dengan GPU fisik. Laporkan masalah di

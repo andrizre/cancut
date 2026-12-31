@@ -46,9 +46,18 @@ pub fn ffmpeg_dir() -> Option<PathBuf> {
     .clone()
 }
 
+/// Pesan bila FFmpeg tidak ada. Di Linux FFmpeg paket terpisah, jadi
+/// "pasang ulang CanCut" tidak menolong; beri perintah pasangnya.
+pub fn ffmpeg_missing() -> &'static str {
+    #[cfg(target_os = "linux")]
+    return "FFmpeg tidak ditemukan. CanCut Linux membutuhkan ffmpeg dan ffprobe di PATH. Pasang dengan: sudo apt install ffmpeg (Debian/Ubuntu), sudo dnf install ffmpeg (Fedora, perlu RPM Fusion), atau sudo pacman -S ffmpeg (Arch).";
+    #[cfg(not(target_os = "linux"))]
+    "FFmpeg tidak ditemukan. Pasang ulang CanCut."
+}
+
 /// Perintah FFmpeg/FFprobe tanpa jendela konsol.
 pub fn tool(name: &str) -> Result<Command> {
-    let dir = ffmpeg_dir().ok_or_else(|| anyhow!("FFmpeg tidak ditemukan. Pasang ulang CanCut."))?;
+    let dir = ffmpeg_dir().ok_or_else(|| anyhow!(ffmpeg_missing()))?;
     let mut c = Command::new(dir.join(program_file(name)));
     sistem::quiet(&mut c);
     c.stdin(Stdio::null());
@@ -950,5 +959,16 @@ impl crate::commands::Services for LibServices {
         let a = self.0.asset(m);
         let t = a.transcript.read().unwrap().clone().ok_or_else(|| anyhow!("Transkrip {} belum dibuat", m.name))?;
         Ok(t.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pesan_ffmpeg_hilang() {
+        let m = super::ffmpeg_missing();
+        assert!(m.contains("FFmpeg tidak ditemukan"));
+        #[cfg(target_os = "linux")]
+        assert!(m.contains("apt install ffmpeg") && m.contains("pacman -S ffmpeg") && !m.contains("Pasang ulang"));
     }
 }

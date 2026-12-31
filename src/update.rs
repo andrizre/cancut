@@ -225,6 +225,51 @@ pub fn install_on_exit(p: &Path, r: &Release) -> Result<()> {
     crate::sistem::install_on_exit(p)
 }
 
+
+/// Tag rilis Linux fork yang sedang berjalan. Versi aplikasi tetap milik
+/// upstream (0.5.3); akhiran -linuxN menandai paket Linux ke-N dari fork.
+pub const LINUX_TAG: &str = "v0.5.3-linux2";
+
+/// "v0.5.3-linux2" -> (0,5,3,2). Tag tanpa akhiran linux dianggap paket ke-0.
+pub fn parse_linux_tag(tag: &str) -> Option<(u32, u32, u32, u32)> {
+    let s = tag.trim().trim_start_matches('v');
+    let (ver, n) = match s.split_once("-linux") {
+        Some((v, n)) => (v, n.parse().ok()?),
+        None => (s, 0),
+    };
+    let p: Vec<u32> = ver.split('.').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    (p.len() == 3).then(|| (p[0], p[1], p[2], n))
+}
+pub fn linux_tag_newer(latest: &str, current: &str) -> bool {
+    match (parse_linux_tag(latest), parse_linux_tag(current)) {
+        (Some(a), Some(b)) => a > b,
+        _ => false,
+    }
+}
+/// Alamat API rilis terbaru GitHub dari alamat proyek github.com/pemilik/repo.
+pub fn github_latest_api(address: &str) -> Option<String> {
+    let a = address.trim().trim_end_matches('/');
+    let rest = a.strip_prefix("https://github.com/")?;
+    let parts: Vec<&str> = rest.split('/').collect();
+    (parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))))
+        .then(|| format!("https://api.github.com/repos/{}/{}/releases/latest", parts[0], parts[1]))
+}
+/// Cek rilis Linux terbaru di fork. Hanya pemberitahuan: tidak mengunduh dan
+/// tidak memasang apa pun; pengguna mengambil paketnya sendiri dari halaman rilis.
+pub fn check_linux_release(address: &str) -> Result<Option<(String, String)>> {
+    let api = github_latest_api(address).ok_or_else(|| anyhow::anyhow!("Alamat pembaruan Linux harus berupa https://github.com/PEMILIK/REPO"))?;
+    let agent: ureq::Agent = ureq::Agent::config_builder().user_agent(format!("CanCut/{VERSION}")).https_only(true).timeout_global(Some(Duration::from_secs(30))).build().into();
+    let mut body = String::new();
+    agent.get(&api).header("Accept", "application/vnd.github+json").call()
+        .map_err(|e| anyhow::anyhow!("Halaman rilis tidak bisa dibuka: {e}"))?
+        .into_body().into_reader().take(256 << 10).read_to_string(&mut body).context("Jawaban GitHub tidak terbaca")?;
+    let v: serde_json::Value = serde_json::from_str(&body).context("Jawaban GitHub tidak bisa dibaca")?;
+    let tag = v["tag_name"].as_str().unwrap_or_default().to_string();
+    let url = v["html_url"].as_str().unwrap_or_default().to_string();
+    ensure!(parse_linux_tag(&tag).is_some() && url.starts_with("https://github.com/"), "Rilis terbaru tidak dikenali");
+    Ok(linux_tag_newer(&tag, LINUX_TAG).then_some((tag, url)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +288,12 @@ mod tests {
         assert!(newer("0.10.0", "0.9.9").unwrap() && !newer("0.2.0", "0.2.0").unwrap() && newer("1.x.0", "0.1.0").is_err() && newer("1.0", "0.1.0").is_err());
         assert_eq!(release_key().len(), 32);
         assert!(place("http://192.168.1.5:8717").is_err());
+        assert_eq!(parse_linux_tag("v0.5.3-linux2"), Some((0, 5, 3, 2)));
+        assert_eq!(parse_linux_tag("v0.5.3"), Some((0, 5, 3, 0)));
+        assert_eq!(parse_linux_tag("bukan-versi"), None);
+        assert!(linux_tag_newer("v0.5.3-linux3", LINUX_TAG) && linux_tag_newer("v0.5.4-linux1", LINUX_TAG));
+        assert!(!linux_tag_newer(LINUX_TAG, LINUX_TAG) && !linux_tag_newer("v0.5.3-linux1", LINUX_TAG));
+        assert_eq!(github_latest_api("https://github.com/andrizre/cancut").as_deref(), Some("https://api.github.com/repos/andrizre/cancut/releases/latest"));
+        assert!(github_latest_api("https://example.com/a/b").is_none() && github_latest_api("https://github.com/a").is_none());
     }
 }

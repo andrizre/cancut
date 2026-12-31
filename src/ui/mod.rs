@@ -158,6 +158,8 @@ pub(crate) enum Msg {
     /// Sampul proyek selesai dibuat atau diunduh.
     Cover(bool),
     Updated(Result<Option<(crate::update::Release, PathBuf)>, String>),
+    /// Hasil cek rilis Linux di fork: (tag, alamat halaman rilis) bila lebih baru.
+    LinuxUpdate(Result<Option<(String, String)>, String>),
     /// Contoh suara dari pustaka siap diputar.
     Sample(String, Result<(Arc<crate::audio::Mix>, Ticks), String>),
     Hits(Result<(Vec<crate::pustaka::Hit>, u64), String>),
@@ -801,6 +803,7 @@ impl App {
                 Msg::Removed(r) => self.removed(r),
                 Msg::Cover(made) => self.covered(made),
                 Msg::Updated(r) => self.updated(r),
+                Msg::LinuxUpdate(r) => self.linux_updated(r),
             }
         }
         let (snap, rev) = {
@@ -1254,7 +1257,7 @@ pub(crate) fn timecode(t: Ticks, fps: u32) -> String {
 
 pub fn launch(o: Options) -> eframe::Result {
     let mut native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("CanCut").with_inner_size([1360.0, 820.0]).with_min_inner_size([1040.0, 640.0]).with_icon(logo()).with_drag_and_drop(true),
+        viewport: egui::ViewportBuilder::default().with_app_id("cancut").with_title("CanCut").with_inner_size([1360.0, 820.0]).with_min_inner_size([1040.0, 640.0]).with_icon(logo()).with_drag_and_drop(true),
         ..Default::default()
     };
     crate::compositor::fit_window(&mut native);

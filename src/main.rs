@@ -18,7 +18,7 @@ Pemakaian:
       --fps 24|30|60                  (bawaan: fps proyek)
       --hevc                          pakai HEVC, bukan H.264
       --bitrate KBPS                  (bawaan: sesuai ukuran)
-      --mesin nvenc|amf|cpu           (bawaan: otomatis)
+      --mesin nvenc|amf|vaapi|cpu           (bawaan: otomatis)
   cancut hapus-kunci                  hapus semua API key dan login Google CanCut dari komputer ini
   cancut --help | --version
 ";
@@ -61,6 +61,7 @@ fn cli(a: &[String]) -> anyhow::Result<()> {
                 None => None,
                 Some("nvenc") => Some(Engine::Nvenc),
                 Some("amf") => Some(Engine::Amf),
+                Some("vaapi") => Some(Engine::Vaapi),
                 Some("cpu") => Some(Engine::Cpu),
                 Some(x) => anyhow::bail!("Mesin tidak dikenal: {x}"),
             };

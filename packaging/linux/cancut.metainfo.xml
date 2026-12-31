@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>cancut</id>
+  <name>CanCut</name>
+  <summary>Editor video gratis dan open source, tanpa watermark</summary>
+  <description>
+    <p>CanCut adalah editor video desktop: timeline banyak trek, efek, filter, dan transisi GPU, subtitle otomatis di perangkat, serta ekspor H.264/HEVC. Paket Linux ini dibuat oleh fork andrizre/cancut berdasarkan dukungan Linux dari PR #23 oleh ZhestyRin; bukan rilis resmi upstream. Membutuhkan FFmpeg (ffmpeg dan ffprobe) di PATH.</p>
+  </description>
+  <launchable type="desktop-id">cancut.desktop</launchable>
+  <url type="homepage">https://github.com/andrizre/cancut</url>
+  <url type="bugtracker">https://github.com/andrizre/cancut/issues</url>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="andrizre"><name>andrizre (fork Linux)</name></developer>
+  <categories><category>AudioVideo</category><category>Video</category><category>AudioVideoEditing</category></categories>
+  <keywords><keyword>video</keyword><keyword>editor</keyword><keyword>cut</keyword></keywords>
+  <provides><binary>cancut</binary></provides>
+  <releases>
+    <release version="0.5.3-linux2" date="2026-12-31">
+      <description><p>Encoder VAAPI untuk AMD/Intel, cek rilis Linux manual, pesan FFmpeg yang jelas, metadata AppStream, halaman manual, ikon multi-ukuran.</p></description>
+    </release>
+    <release version="0.5.3-linux1" date="2026-12-31">
+      <description><p>Paket Linux pertama dari fork: .deb, .rpm, .pkg.tar.zst, tar.gz.</p></description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

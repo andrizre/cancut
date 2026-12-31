@@ -1,0 +1,48 @@
+.TH CANCUT 1 "31 Desember 2026" "CanCut 0.5.3 (Linux)" "Perintah Pengguna"
+.SH NAMA
+cancut \- editor video gratis dan open source, tanpa watermark
+.SH SINOPSIS
+.B cancut
+[\fIFILE\fR...]
+.br
+.B cancut info
+\fIFILE\fR
+.br
+.B cancut encoder
+.br
+.B cancut ekspor
+\fIPROYEK HASIL.mp4\fR [\fIopsi\fR]
+.br
+.B cancut hapus-kunci
+.br
+.B cancut \-\-help
+|
+.B \-\-version
+.SH DESKRIPSI
+Tanpa argumen, CanCut membuka editor. File yang disebut di baris perintah
+diimpor ke proyek baru. Membutuhkan \fBffmpeg\fR dan \fBffprobe\fR di PATH
+untuk membaca dan mengekspor video. Data pengguna tersimpan di
+\fI~/.local/share/cancut\fR (mengikuti XDG_DATA_HOME bila diatur).
+.SH PERINTAH
+.TP
+.B info FILE
+Tampilkan info media sebagai JSON.
+.TP
+.B encoder
+Daftar encoder video yang benar-benar berfungsi di komputer ini
+(NVENC, VAAPI di Linux, atau CPU).
+.TP
+.B ekspor PROYEK HASIL.mp4
+Ekspor proyek tanpa membuka editor. Opsi: \fB\-\-ukuran\fR 480|720|1080|1440|2160|4320,
+\fB\-\-fps\fR 24|25|30|50|60, \fB\-\-hevc\fR, \fB\-\-bitrate\fR KBPS,
+\fB\-\-mesin\fR nvenc|vaapi|cpu (bawaan otomatis, GPU dulu).
+.TP
+.B hapus-kunci
+Hapus semua API key dan login Google CanCut dari komputer ini.
+.SH LINGKUNGAN
+.TP
+.B CANCUT_FFMPEG
+Folder berisi ffmpeg/ffprobe yang dipakai lebih dulu daripada PATH.
+.SH LIHAT JUGA
+Dokumentasi Linux: /usr/share/doc/cancut/README-linux.md dan
+https://github.com/andrizre/cancut

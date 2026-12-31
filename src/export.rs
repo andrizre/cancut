@@ -26,16 +26,25 @@ pub enum Codec {
 pub enum Engine {
     Nvenc,
     Amf,
+    Vaapi,
     MediaCodec,
     Cpu,
 }
 impl Engine {
     /// Yang mungkin ada di sistem ini.
-    pub const ALL: &[Engine] = if crate::sistem::PONSEL { &[Engine::MediaCodec, Engine::Cpu] } else { &[Engine::Nvenc, Engine::Amf, Engine::Cpu] };
+    pub const ALL: &[Engine] = if crate::sistem::PONSEL {
+        &[Engine::MediaCodec, Engine::Cpu]
+    } else if cfg!(target_os = "linux") {
+        // AMF hanya ada di FFmpeg Windows; di Linux kartu AMD/Intel memakai VAAPI.
+        &[Engine::Nvenc, Engine::Vaapi, Engine::Cpu]
+    } else {
+        &[Engine::Nvenc, Engine::Amf, Engine::Cpu]
+    };
     pub fn label(self) -> &'static str {
         match self {
             Engine::Nvenc => "NVIDIA (NVENC)",
             Engine::Amf => "AMD (AMF)",
+            Engine::Vaapi => "AMD/Intel (VAAPI)",
             Engine::MediaCodec => "Chip video HP",
             Engine::Cpu => "Prosesor (CPU)",
         }
@@ -46,6 +55,8 @@ impl Engine {
             (Engine::Nvenc, Codec::Hevc) => "hevc_nvenc",
             (Engine::Amf, Codec::H264) => "h264_amf",
             (Engine::Amf, Codec::Hevc) => "hevc_amf",
+            (Engine::Vaapi, Codec::H264) => "h264_vaapi",
+            (Engine::Vaapi, Codec::Hevc) => "hevc_vaapi",
             (Engine::MediaCodec, Codec::H264) => "h264_mediacodec",
             (Engine::MediaCodec, Codec::Hevc) => "hevc_mediacodec",
             (Engine::Cpu, Codec::H264) => "libx264",
@@ -98,6 +109,13 @@ pub fn free_bytes(p: &Path) -> Option<u64> {
     crate::sistem::free_bytes(dir)
 }
 
+/// Node render GPU pertama untuk VAAPI (Linux). None bila tidak ada.
+pub fn vaapi_device() -> Option<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir("/dev/dri").ok()?.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD"))).collect();
+    v.sort();
+    v.into_iter().next()
+}
+
 /// Mesin yang benar-benar bisa mengodekan di komputer ini (dicoba sungguhan, sekali).
 pub fn engines(codec: Codec) -> Vec<Engine> {
     static C: OnceLock<[Vec<Engine>; 2]> = OnceLock::new();
@@ -105,7 +123,17 @@ pub fn engines(codec: Codec) -> Vec<Engine> {
         [Codec::H264, Codec::Hevc].map(|c| {
             let run = |e: Engine| {
                 let Ok(mut t) = tool("ffmpeg") else { return false };
-                t.args(["-v", "error", "-f", "lavfi", "-i", "color=black:s=640x360:r=30", "-frames:v", "3", "-pix_fmt", "nv12", "-c:v", e.encoder(c), "-f", "null", "-"]);
+                if e == Engine::Vaapi {
+                    let Some(dev) = vaapi_device() else { return false };
+                    t.arg("-vaapi_device").arg(dev);
+                }
+                t.args(["-v", "error", "-f", "lavfi", "-i", "color=black:s=640x360:r=30", "-frames:v", "3"]);
+                if e == Engine::Vaapi {
+                    t.args(["-vf", "format=nv12,hwupload"]);
+                } else {
+                    t.args(["-pix_fmt", "nv12"]);
+                }
+                t.args(["-c:v", e.encoder(c), "-f", "null", "-"]);
                 t.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
                 t.spawn().is_ok_and(|mut c| ended(&mut c, Duration::from_secs(20)))
             };
@@ -584,6 +612,7 @@ fn encoder_args(e: Engine, s: &Settings) -> Vec<String> {
     let extra: &[&str] = match e {
         Engine::Nvenc => &["-preset", "p4", "-rc", "vbr", "-spatial-aq", "1", "-bf", "2"],
         Engine::Amf => &["-usage", "transcoding", "-quality", "balanced", "-rc", "vbr_peak"],
+        Engine::Vaapi => &["-rc_mode", "VBR", "-bf", "2"],
         Engine::MediaCodec => &["-bitrate_mode", "vbr"],
         Engine::Cpu if s.codec == Codec::H264 => &["-preset", if s.short > 1080 { "veryfast" } else { "fast" }],
         Engine::Cpu => &["-preset", if s.short > 1080 { "ultrafast" } else { "veryfast" }, "-x265-params", "log-level=error"],
@@ -601,6 +630,10 @@ fn encoder_args(e: Engine, s: &Settings) -> Vec<String> {
 fn encode(p: &Project, lib: &Arc<Library>, s: &Settings, e: Engine, wav: &Path, part: &Path, frames: u64, pr: &Progress) -> Result<(u32, u32), Fail> {
     let (w, h) = canvas(p, s.short);
     let mut c = tool("ffmpeg")?;
+    if e == Engine::Vaapi {
+        let dev = vaapi_device().ok_or_else(|| Fail::Encoder("tidak ada /dev/dri/renderD* untuk VAAPI".into()))?;
+        c.arg("-vaapi_device").arg(dev);
+    }
     c.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-video_size", &format!("{w}x{h}"), "-framerate", &s.fps.to_string()]);
     c.args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]);
     // FFmpeg baru (dipakai di Android) mengatur antreannya sendiri dan menolak opsi ini.
@@ -615,6 +648,9 @@ fn encode(p: &Project, lib: &Arc<Library>, s: &Settings, e: Engine, wav: &Path, 
     if ts.is_none() {
         audio(&mut c);
         c.args(["-map", "0:v", "-map", "1:a"]);
+    }
+    if e == Engine::Vaapi {
+        c.args(["-vf", "format=nv12,hwupload"]);
     }
     c.args(encoder_args(e, s));
     if e == Engine::Cpu {
@@ -799,4 +835,20 @@ fn feed(p: &Project, lib: &Arc<Library>, (w, h): (u32, u32), s: &Settings, frame
         }
     }
     Ok(Fed::All)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn vaapi_linux() {
+        assert_eq!(Engine::Vaapi.encoder(Codec::H264), "h264_vaapi");
+        assert_eq!(Engine::Vaapi.encoder(Codec::Hevc), "hevc_vaapi");
+        assert_eq!(Engine::Vaapi.label(), "AMD/Intel (VAAPI)");
+        #[cfg(target_os = "linux")]
+        assert!(Engine::ALL.contains(&Engine::Vaapi) && !Engine::ALL.contains(&Engine::Amf));
+        let s = Settings { path: "x.mp4".into(), short: 1080, fps: 30, codec: Codec::H264, video_kbps: 12000, audio_kbps: 256, engine: Some(Engine::Vaapi) };
+        let a = encoder_args(Engine::Vaapi, &s);
+        assert!(a.windows(2).any(|w| w == ["-c:v", "h264_vaapi"]) && a.contains(&"VBR".to_string()));
+    }
 }

@@ -2,7 +2,6 @@
 //! CanCut Windows dan HP memperbarui dirinya masing-masing dari alamat yang sama.
 use super::theme::{bold, fit, modal, pal};
 use super::App;
-#[cfg(not(target_os = "linux"))]
 use super::Msg;
 use crate::sistem::PONSEL;
 use crate::update::{self, Release, VERSION};
@@ -25,6 +24,8 @@ pub(crate) enum Stage {
     Checking,
     Downloading(String),
     Ready(Release, PathBuf),
+    /// Rilis Linux lebih baru ada di fork: (tag, alamat halaman rilis).
+    Available(String, String),
     Latest,
     Failed(String),
 }
@@ -48,24 +49,39 @@ impl App {
     }
     /// Dipanggil tiap frame; bekerja hanya saat waktunya tiba dan ada tempat untuk bertanya.
     pub(crate) fn auto_update(&mut self) {
-        // Di Linux belum ada daftar pembaruan bertanda tangan; jangan sampai
-        // mengunduh installer Windows dari alamat bawaan upstream.
-        #[cfg(target_os = "linux")]
-        return;
-        #[cfg(not(target_os = "linux"))]
+        // Di Linux cek otomatis hanya memberi tahu ada rilis fork yang lebih
+        // baru; tidak mengunduh dan tidak memasang apa pun.
         if self.settings.auto_update && Instant::now() >= self.updates.next && !self.update_address().is_empty() {
             self.check_update();
         }
     }
     pub(crate) fn check_update(&mut self) {
-        // Belum ada daftar pembaruan Linux bertanda tangan; jangan sampai
-        // mengunduh installer Windows dari alamat bawaan upstream.
         #[cfg(target_os = "linux")]
-        {
-            self.updates.stage = Stage::Failed("Pembaruan otomatis belum tersedia di Linux. Unduh paket terbaru dari halaman rilis fork andrizre/cancut.".into());
-        }
+        self.check_linux_update();
         #[cfg(not(target_os = "linux"))]
         self.check_update_inner();
+    }
+    /// Cek rilis terbaru fork di GitHub. Hasilnya pemberitahuan saja.
+    #[cfg(target_os = "linux")]
+    fn check_linux_update(&mut self) {
+        self.updates.next = Instant::now() + EVERY;
+        if matches!(self.updates.stage, Stage::Checking | Stage::Available(..)) {
+            return;
+        }
+        self.updates.stage = Stage::Checking;
+        let (address, tx, lib) = (self.update_address(), self.tx.clone(), self.lib.clone());
+        std::thread::spawn(move || {
+            let r = update::check_linux_release(&address).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::LinuxUpdate(r));
+            lib.ping();
+        });
+    }
+    pub(crate) fn linux_updated(&mut self, r: Result<Option<(String, String)>, String>) {
+        self.updates.stage = match r {
+            Ok(Some((tag, url))) => Stage::Available(tag, url),
+            Ok(None) => Stage::Latest,
+            Err(e) => Stage::Failed(e),
+        };
     }
     #[cfg(not(target_os = "linux"))]
     fn check_update_inner(&mut self) {
@@ -115,8 +131,13 @@ impl App {
     /// Tombol kecil di bilah atas saat versi baru sudah siap dipasang.
     pub(crate) fn update_pill(&mut self, ui: &mut egui::Ui) {
         let c = pal(ui.ctx());
-        if let Stage::Ready(r, _) = &self.updates.stage {
-            let t = if self.small { format!("{} {}", ic::DOWNLOAD_SIMPLE, r.version) } else { format!("{} Versi {} siap", ic::DOWNLOAD_SIMPLE, r.version) };
+        let label = match &self.updates.stage {
+            Stage::Ready(r, _) => Some(r.version.clone()),
+            Stage::Available(tag, _) => Some(tag.clone()),
+            _ => None,
+        };
+        if let Some(v) = label {
+            let t = if self.small { format!("{} {}", ic::DOWNLOAD_SIMPLE, v) } else { format!("{} Versi {} siap", ic::DOWNLOAD_SIMPLE, v) };
             if ui.add(egui::Button::new(RichText::new(t).color(c.accent)).stroke(egui::Stroke::new(1.0, c.accent))).clicked() {
                 self.updates.open = true;
             }
@@ -143,7 +164,7 @@ impl App {
                 self.check_update();
             }
         });
-        if ui.checkbox(&mut self.settings.auto_update, if PONSEL { "Cek dan unduh versi baru otomatis" } else { "Perbarui otomatis (dipasang saat CanCut ditutup)" }).changed() {
+        if ui.checkbox(&mut self.settings.auto_update, if PONSEL { "Cek dan unduh versi baru otomatis" } else if cfg!(target_os = "linux") { "Cek rilis Linux baru otomatis (hanya pemberitahuan)" } else { "Perbarui otomatis (dipasang saat CanCut ditutup)" }).changed() {
             self.save_settings();
         }
         let (t, col) = match &self.updates.stage {
@@ -151,12 +172,13 @@ impl App {
             Stage::Idle => ("Belum dicek.".into(), c.dim),
             Stage::Checking => ("Mengecek versi baru…".into(), c.dim),
             Stage::Downloading(v) => (format!("Mengunduh versi {v}…"), c.dim),
-            Stage::Latest => (format!("CanCut {VERSION} adalah versi terbaru."), c.ok),
+            Stage::Latest => (if cfg!(target_os = "linux") { format!("CanCut {} adalah rilis Linux terbaru.", update::LINUX_TAG) } else { format!("CanCut {VERSION} adalah versi terbaru.") }, c.ok),
             Stage::Failed(e) => (e.clone(), c.danger),
             Stage::Ready(r, _) => (format!("Versi {} sudah diunduh.", r.version), c.ok),
+            Stage::Available(tag, _) => (format!("Rilis Linux {tag} tersedia. Unduh paketnya dari halaman rilis, lalu pasang dengan pengelola paket distro Anda."), c.ok),
         };
         ui.horizontal(|ui| {
-            if matches!(self.updates.stage, Stage::Ready(..)) && ui.button("Lihat").clicked() {
+            if matches!(self.updates.stage, Stage::Ready(..) | Stage::Available(..)) && ui.button("Lihat").clicked() {
                 self.updates.open = true;
                 self.show_settings = false;
             }
@@ -164,6 +186,34 @@ impl App {
         });
     }
     pub(crate) fn update_dialog(&mut self, ctx: &egui::Context) {
+        if let Stage::Available(tag, url) = self.updates.stage.clone() {
+            if !self.updates.open {
+                return;
+            }
+            let c = pal(ctx);
+            let mut go = false;
+            let m = modal(ctx, "pembaruan-linux").show(ctx, |ui| {
+                fit(ui, 440.0);
+                ui.heading(format!("Rilis Linux {tag} tersedia"));
+                ui.label(RichText::new(format!("Versi sekarang {}. CanCut Linux tidak memasang pembaruan sendiri: unduh paket (.deb/.rpm/.pkg.tar.zst/tar.gz) dari halaman rilis, lalu pasang dengan pengelola paket distro Anda. Proyek dan pengaturan tetap tersimpan.", update::LINUX_TAG)).color(c.dim));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    go = ui.add(egui::Button::new(bold("Buka halaman rilis").color(c.on_accent)).fill(c.accent)).clicked();
+                    ui.button("Nanti").clicked()
+                })
+                .inner
+            });
+            if m.inner || m.should_close() {
+                self.updates.open = false;
+            }
+            if go {
+                self.updates.open = false;
+                if let Err(e) = crate::sistem::browse(&url) {
+                    self.fail(format!("{e:#}"));
+                }
+            }
+            return;
+        }
         let Stage::Ready(r, path) = self.updates.stage.clone() else { return };
         if !self.updates.open {
             return;
